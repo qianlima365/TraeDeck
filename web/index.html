@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b0f14">
+  <meta name="description" content="TraeDeck 局域网移动端控制 Trae">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="TraeDeck">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>TraeDeck</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20512%20512%22%3E%3Crect%20width%3D%22512%22%20height%3D%22512%22%20rx%3D%2296%22%20fill%3D%22%230b0f14%22%2F%3E%3Cpath%20d%3D%22M128%20320h256v48H128zM128%20232h256v48H128zM128%20144h160v48H128z%22%20fill%3D%22%234f8cff%22%2F%3E%3C%2Fsvg%3E">
+  <link rel="apple-touch-icon" href="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20512%20512%22%3E%3Crect%20width%3D%22512%22%20height%3D%22512%22%20rx%3D%2296%22%20fill%3D%22%230b0f14%22%2F%3E%3Cpath%20d%3D%22M128%20320h256v48H128zM128%20232h256v48H128zM128%20144h160v48H128z%22%20fill%3D%22%234f8cff%22%2F%3E%3C%2Fsvg%3E">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <button id="machineSwitcher" class="machine-switcher" type="button" aria-haspopup="menu">
+        <span class="dot off" id="connDot"></span>
+        <span class="ms-name" id="msName">未选择机器</span>
+        <span class="ms-caret">▾</span>
+      </button>
+      <span id="connText" class="conn-text">离线</span>
+    </header>
+
+    <main id="main">
+      <section id="view-machines" class="view hidden">
+        <div class="view-head">
+          <h1>机器</h1>
+          <button id="refreshMachines" class="btn ghost small" type="button">刷新</button>
+        </div>
+        <div id="machineList" class="list"></div>
+
+        <form id="addMachineForm" class="card form">
+          <h2>添加机器</h2>
+          <label>
+            <span class="label-text">地址</span>
+            <input id="addBaseUrl" type="url" placeholder="http://192.168.1.10:8787" autocomplete="off" required>
+          </label>
+          <label>
+            <span class="label-text">Token</span>
+            <input id="addToken" type="password" placeholder="访问令牌" autocomplete="off" required>
+          </label>
+          <button class="btn primary" type="submit">添加</button>
+        </form>
+
+        <div class="card">
+          <div class="row-between">
+            <h2>局域网发现</h2>
+            <button id="discoverBtn" class="btn ghost small" type="button">发现</button>
+          </div>
+          <p class="hint">通过当前机器浏览局域网内其他 TraeDeck 设备；添加后仍需各自的 token 或扫码配对。</p>
+          <div id="peersList" class="list"></div>
+        </div>
+      </section>
+
+      <section id="view-tasks" class="view">
+        <div class="view-head">
+          <h1>任务</h1>
+          <button id="refreshTasks" class="btn ghost small" type="button">刷新</button>
+        </div>
+
+        <div class="chips" id="filterBar">
+          <button class="chip active" data-filter="all" type="button">全部</button>
+          <button class="chip" data-filter="cli" type="button">traecli</button>
+          <button class="chip" data-filter="desktop" type="button">桌面</button>
+        </div>
+
+        <button id="newTaskToggle" class="btn primary block" type="button">＋ 新建任务</button>
+
+        <form id="newTaskForm" class="card form hidden">
+          <label>
+            <span class="label-text">项目</span>
+            <select id="projectSelect" required></select>
+          </label>
+          <label>
+            <span class="label-text">任务内容</span>
+            <textarea id="taskPrompt" rows="4" placeholder="描述要让 Trae 做的事…" required></textarea>
+          </label>
+          <label>
+            <span class="label-text">后端</span>
+            <select id="backendSelect"></select>
+          </label>
+          <div id="backendHint" class="hint warn hidden"></div>
+          <div class="form-actions">
+            <button id="createTaskBtn" class="btn primary" type="submit">下发任务</button>
+            <button id="cancelNewTask" class="btn ghost" type="button">取消</button>
+          </div>
+        </form>
+
+        <div id="taskList" class="list"></div>
+      </section>
+
+      <section id="view-settings" class="view hidden">
+        <div class="view-head">
+          <h1>设置</h1>
+        </div>
+        <div id="settingsBody"></div>
+      </section>
+    </main>
+
+    <nav class="tabbar">
+      <button type="button" data-view="machines"><span class="tab-icon">▤</span><span>机器</span></button>
+      <button type="button" data-view="tasks" class="active"><span class="tab-icon">≡</span><span>任务</span></button>
+      <button type="button" data-view="settings"><span class="tab-icon">⚙</span><span>设置</span></button>
+    </nav>
+
+    <section id="detailPanel" class="detail-panel hidden" aria-hidden="true">
+      <div class="detail-top">
+        <button id="detailBack" class="btn ghost small" type="button">‹ 返回</button>
+        <div class="detail-heading">
+          <div id="detailTitle" class="detail-title">任务</div>
+          <div id="detailMeta" class="detail-meta"></div>
+        </div>
+        <button id="detailDiff" class="btn ghost small" type="button">变更</button>
+      </div>
+      <div id="detailError" class="banner error hidden"></div>
+      <div id="detailFeed" class="feed"></div>
+      <div class="composer">
+        <div id="composerHint" class="hint hidden"></div>
+        <textarea id="detailInput" rows="1" placeholder="继续对话…"></textarea>
+        <div class="composer-actions">
+          <button id="detailCancel" class="btn danger small hidden" type="button">中止</button>
+          <button id="detailSend" class="btn primary" type="button">发送</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="drawerMask" class="mask hidden"></div>
+    <aside id="drawer" class="drawer hidden" aria-hidden="true">
+      <div class="drawer-head">
+        <strong>变更</strong>
+        <div class="chips small" id="diffScope">
+          <button class="chip active" data-scope="unstaged" type="button">未暂存</button>
+          <button class="chip" data-scope="staged" type="button">已暂存</button>
+        </div>
+        <button id="drawerClose" class="btn ghost small" type="button">关闭</button>
+      </div>
+      <div id="diffError" class="banner error hidden"></div>
+      <div id="diffFiles" class="diff-files"></div>
+      <div id="diffBody" class="diff-body"><p class="hint">加载中…</p></div>
+    </aside>
+
+    <div id="machineMenu" class="sheet hidden">
+      <div class="sheet-head">
+        <strong>切换机器</strong>
+        <button id="machineMenuClose" class="btn ghost small" type="button">关闭</button>
+      </div>
+      <div id="machineMenuList" class="list"></div>
+      <button id="machineMenuManage" class="btn ghost block" type="button">管理机器</button>
+    </div>
+
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+  </div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

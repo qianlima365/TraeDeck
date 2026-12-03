@@ -1,0 +1,46 @@
+{
+  "name": "traedeck-desktop-bridge",
+  "displayName": "TraeDeck Desktop Bridge",
+  "description": "为 TraeDeck 守护进程提供仅回环监听的实验性桌面任务注入端点",
+  "version": "0.1.0",
+  "publisher": "traedeck",
+  "license": "MIT",
+  "engines": {
+    "vscode": ">=1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "traedeck.showStatus",
+        "title": "TraeDeck: 显示桌面桥状态"
+      },
+      {
+        "command": "traedeck.spikeInject",
+        "title": "TraeDeck: Spike 注入验证"
+      },
+      {
+        "command": "traedeck.copyPairInfo",
+        "title": "TraeDeck: 复制扩展信息"
+      }
+    ],
+    "configuration": {
+      "title": "TraeDeck Desktop Bridge",
+      "properties": {
+        "traedeck.bridge.port": {
+          "type": "number",
+          "default": 17317,
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "本地回环控制端点端口；被占用时自动顺延，最多尝试 20 个"
+        }
+      }
+    }
+  }
+}

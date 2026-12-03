@@ -1,0 +1,7 @@
+node_modules/**
+*.vsix
+package.sh
+.vscode/**
+.git/**
+.gitignore
+*.map
