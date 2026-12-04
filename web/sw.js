@@ -7,8 +7,15 @@
  * - 其他静态资源 cache-first
  */
 
-const CACHE_NAME = 'traedeck-shell-v11';
-const SHELL = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest'];
+const CACHE_NAME = 'traedeck-shell-v12';
+const SHELL = [
+  './',
+  './index.html',
+  './app.js',
+  './style.css',
+  './manifest.webmanifest',
+  './vendor/jsQR.js',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

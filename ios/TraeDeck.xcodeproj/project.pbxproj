@@ -17,6 +17,8 @@
 		BF0008 /* TaskListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0008 /* TaskListView.swift */; };
 		BF0009 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0009 /* ChatView.swift */; };
 		BF0010 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FR0010 /* Assets.xcassets */; };
+		BF0011 /* LanDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0013 /* LanDiscovery.swift */; };
+		BF0012 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR0014 /* QRScannerView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -32,6 +34,8 @@
 		FR0010 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		FR0011 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		FR0012 /* TraeDeck.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TraeDeck.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FR0013 /* LanDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LanDiscovery.swift; sourceTree = "<group>"; };
+		FR0014 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -81,6 +85,7 @@
 				FR0004 /* MachineStore.swift */,
 				FR0005 /* APIClient.swift */,
 				FR0006 /* SocketClient.swift */,
+				FR0013 /* LanDiscovery.swift */,
 			);
 			path = Data;
 			sourceTree = "<group>";
@@ -91,6 +96,7 @@
 				FR0007 /* ConnectView.swift */,
 				FR0008 /* TaskListView.swift */,
 				FR0009 /* ChatView.swift */,
+				FR0014 /* QRScannerView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -175,6 +181,8 @@
 				BF0007 /* ConnectView.swift in Sources */,
 				BF0008 /* TaskListView.swift in Sources */,
 				BF0009 /* ChatView.swift in Sources */,
+				BF0011 /* LanDiscovery.swift in Sources */,
+				BF0012 /* QRScannerView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -24,6 +24,12 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>TraeDeck 需要访问局域网，才能连接运行中的 TraeDeck 守护进程。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>TraeDeck 需要使用相机扫描配对二维码，快速连接局域网机器。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_traedeck._tcp</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

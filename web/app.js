@@ -784,8 +784,63 @@ async function onAddMachine(event) {
   }
 }
 
-async function onDiscover() {
-  const button = $('#discoverBtn');
+async function applyPairLink(raw) {
+  let url;
+  try {
+    url = new URL(String(raw || '').trim());
+  } catch {
+    toast('无法识别二维码内容', 'error');
+    return;
+  }
+
+  const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
+  const token = hashParams.get('token') || url.searchParams.get('token');
+  const baseUrl = hashParams.get('url') || `${url.protocol}//${url.host}`;
+  if (!token) {
+    toast('二维码中缺少访问 token', 'error');
+    return;
+  }
+
+  const machine = addMachine({ baseUrl, token, name: '' });
+  state.selectedId = machine.id;
+  localStorage.setItem(SELECTED_KEY, machine.id);
+  resetPerMachineCaches();
+  toast(`已通过二维码添加 ${machineLabel(machine)}`);
+  renderAll();
+  connectWs();
+  await loadMachine();
+  await refreshTasks(true);
+  switchView('tasks');
+}
+
+async function onQrFile(file) {
+  if (!file) return;
+  if (typeof window.jsQR !== 'function') {
+    toast('二维码识别组件未加载', 'error');
+    return;
+  }
+
+  try {
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.drawImage(bitmap, 0, 0);
+    const image = context.getImageData(0, 0, canvas.width, canvas.height);
+    const result = window.jsQR(image.data, image.width, image.height);
+    bitmap.close?.();
+    if (!result || !result.data) {
+      toast('未识别到二维码，请换一张更清晰的图片', 'error');
+      return;
+    }
+    await applyPairLink(result.data);
+  } catch {
+    toast('读取二维码图片失败', 'error');
+  }
+}
+
+async function onDiscover() {  const button = $('#discoverBtn');
   if (button.disabled) return;
   if (!currentMachine()) {
     toast('请先添加并选择一台机器', 'error');
@@ -2531,6 +2586,13 @@ function bind() {
   });
 
   $('#addMachineForm').addEventListener('submit', onAddMachine);
+  $('#scanQrBtn').addEventListener('click', () => $('#qrFile').click());
+  $('#qrFile').addEventListener('change', (event) => {
+    const input = event.currentTarget;
+    const file = input.files && input.files[0];
+    input.value = '';
+    onQrFile(file);
+  });
   $('#discoverBtn').addEventListener('click', onDiscover);
   $('#refreshMachines').addEventListener('click', () => loadAllMachineInfo());
 

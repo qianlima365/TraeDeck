@@ -1,5 +1,7 @@
 package com.traedeck.android.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,14 +24,18 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,10 +44,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.traedeck.android.data.DiscoveredMachine
+import com.traedeck.android.data.LanDiscovery
 import com.traedeck.android.data.SavedMachine
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,6 +70,36 @@ fun ConnectScreen(
     var token by rememberSaveable { mutableStateOf("") }
     var pairLink by rememberSaveable { mutableStateOf("") }
     var pairCode by rememberSaveable { mutableStateOf("") }
+
+    val context = LocalContext.current
+    val discovery = remember { LanDiscovery(context) }
+    var discovered by remember { mutableStateOf<List<DiscoveredMachine>>(emptyList()) }
+    var discovering by remember { mutableStateOf(false) }
+    var discoveryError by remember { mutableStateOf<String?>(null) }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val contents = result.contents
+        if (!contents.isNullOrBlank()) onLinkConnect(contents.trim())
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { discovery.stop() }
+    }
+
+    LaunchedEffect(discovering) {
+        if (!discovering) {
+            discovery.stop()
+            return@LaunchedEffect
+        }
+        discoveryError = null
+        discovered = emptyList()
+        discovery.start(
+            onUpdate = { discovered = it },
+            onError = { discoveryError = it },
+        )
+        delay(8_000)
+        discovering = false
+    }
 
     Scaffold(
         topBar = {
@@ -96,7 +138,78 @@ fun ConnectScreen(
 
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("添加连接", style = MaterialTheme.typography.titleLarge)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("局域网发现", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { discovering = !discovering }) {
+                            Text(if (discovering) "停止" else "搜索")
+                        }
+                    }
+                    if (discovering && discovered.isEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(
+                                "  正在搜索同一局域网中的机器…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    discoveryError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    discovered.forEach { machine ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    address = machine.address
+                                    mode = 2
+                                    pairCode = ""
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(machine.name, fontWeight = FontWeight.Medium)
+                                Text(
+                                    machine.address,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                "配对连接",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    if (!discovering && discovered.isEmpty() && discoveryError == null) {
+                        Text(
+                            "未发现设备，点击搜索重试",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("添加连接", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        OutlinedButton(onClick = {
+                            scanLauncher.launch(
+                                ScanOptions()
+                                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                    .setPrompt("扫描桌面端显示的配对二维码")
+                                    .setBeepEnabled(false)
+                                    .setOrientationLocked(false),
+                            )
+                        }) {
+                            Text("扫码")
+                        }
+                    }
                     Spacer(Modifier.height(12.dp))
                     TabRow(selectedTabIndex = mode) {
                         Tab(selected = mode == 0, onClick = { mode = 0 }, text = { Text("Token") })

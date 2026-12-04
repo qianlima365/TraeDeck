@@ -7,6 +7,8 @@ struct ConnectView: View {
     @State private var token = ""
     @State private var pairLink = ""
     @State private var pairCode = ""
+    @StateObject private var discovery = LanDiscovery()
+    @State private var showScanner = false
 
     var body: some View {
         Form {
@@ -22,6 +24,43 @@ struct ConnectView: View {
                 }
             }
 
+            Section("局域网发现") {
+                Button(discovery.isSearching ? "正在搜索…（点击停止）" : "搜索局域网机器") {
+                    if discovery.isSearching {
+                        discovery.stop()
+                    } else {
+                        discovery.start()
+                    }
+                }
+
+                ForEach(discovery.machines) { machine in
+                    Button {
+                        address = machine.address
+                        mode = 2
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(machine.name)
+                                    .foregroundStyle(.primary)
+                                Text(machine.address)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("配对")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if let error = discovery.errorText {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+
             Section("添加连接") {
                 Picker("连接方式", selection: $mode) {
                     Text("Token").tag(0)
@@ -29,6 +68,12 @@ struct ConnectView: View {
                     Text("配对码").tag(2)
                 }
                 .pickerStyle(.segmented)
+
+                Button {
+                    showScanner = true
+                } label: {
+                    Label("扫描配对二维码", systemImage: "qrcode.viewfinder")
+                }
 
                 if mode != 1 {
                     TextField("机器地址，例如 192.168.1.10:3900", text: $address)
@@ -78,6 +123,16 @@ struct ConnectView: View {
             }
         }
         .navigationTitle("连接")
+        .sheet(isPresented: $showScanner) {
+            QRScannerView { code in
+                showScanner = false
+                state.connectWithPairLink(code)
+            }
+            .ignoresSafeArea()
+        }
+        .onDisappear {
+            discovery.stop()
+        }
     }
 
     private var canSubmit: Bool {

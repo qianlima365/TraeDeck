@@ -46,6 +46,9 @@
             <input id="addToken" type="password" placeholder="访问令牌" autocomplete="off" required>
           </label>
           <button class="btn primary" type="submit">添加</button>
+          <button id="scanQrBtn" class="btn ghost block" type="button">从图片扫描配对二维码</button>
+          <input id="qrFile" type="file" accept="image/*" hidden>
+          <p class="hint">局域网 HTTP 下浏览器不能直接调用相机；可先拍照或截图保存二维码，再从相册选择图片识别。</p>
         </form>
 
         <div class="card">
@@ -151,6 +154,7 @@
 
     <div id="toasts" class="toasts" aria-live="polite"></div>
   </div>
+  <script src="./vendor/jsQR.js"></script>
   <script type="module" src="./app.js"></script>
 </body>
 </html>
