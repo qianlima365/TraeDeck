@@ -1120,7 +1120,7 @@ textarea {
 }
 
 .composer textarea {
-  min-height: 44px;
+  min-height: 56px;
   max-height: 140px;
   background: transparent;
   border: none;

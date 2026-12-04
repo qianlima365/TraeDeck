@@ -7,7 +7,7 @@
  * - 其他静态资源 cache-first
  */
 
-const CACHE_NAME = 'traedeck-shell-v12';
+const CACHE_NAME = 'traedeck-shell-v13';
 const SHELL = [
   './',
   './index.html',

@@ -52,10 +52,11 @@ function timestampField(
 ): number | undefined {
   for (const key of keys) {
     const value = record[key];
-    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    // 统一取整，避免浮点时间戳导致移动端 JSON 解析失败
+    if (typeof value === 'number' && Number.isFinite(value)) return Math.round(value);
     if (typeof value === 'string' && value.trim().length > 0) {
       const numeric = Number(value);
-      if (Number.isFinite(numeric)) return numeric;
+      if (Number.isFinite(numeric)) return Math.round(numeric);
       const parsed = Date.parse(value);
       if (!Number.isNaN(parsed)) return parsed;
     }
@@ -206,7 +207,8 @@ export async function listResumableSessions(): Promise<ResumableSession[]> {
 
     let mtime: number | undefined;
     try {
-      mtime = (await fs.stat(file)).mtimeMs;
+      // mtimeMs 可能是浮点数，客户端按整数时间戳解析会报错
+      mtime = Math.round((await fs.stat(file)).mtimeMs);
     } catch {
       mtime = undefined;
     }

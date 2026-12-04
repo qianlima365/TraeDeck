@@ -42,7 +42,8 @@ async function pathExists(target: string): Promise<boolean> {
 async function statDirectory(target: string): Promise<number | undefined> {
   try {
     const stat = await fs.stat(target);
-    return stat.isDirectory() ? stat.mtimeMs : undefined;
+    // mtimeMs 在部分文件系统上是浮点数，客户端按整数解析会失败，统一取整
+    return stat.isDirectory() ? Math.round(stat.mtimeMs) : undefined;
   } catch {
     return undefined;
   }
@@ -268,7 +269,7 @@ export async function listRecentProjects(
       path: real,
       name: path.basename(real),
       isGit,
-      updatedAt: stat.mtimeMs,
+      updatedAt: Math.round(stat.mtimeMs),
     };
     if (isGit) {
       const branch = await readBranch(real);
