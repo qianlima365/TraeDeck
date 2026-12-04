@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import type { AdapterRegistry } from '../adapters/registry.js';
 import type { AgentAdapter } from '../adapters/types.js';
 import type { Config } from '../config.js';
 import { logger } from '../logger.js';
 import { assertWithinRoots } from '../projects.js';
 import type { SessionStore } from '../sessions/store.js';
+import { loadTraeSessions } from '../sessions/trae-sessions.js';
 import type {
   ApprovalDecision,
   BackendId,
@@ -23,6 +25,7 @@ const TERMINAL_STATUSES: ReadonlySet<TaskStatus> = new Set([
 ]);
 
 const REFRESH_DELAY_MS = 100;
+const RECONCILE_INTERVAL_MS = 5_000;
 
 type EventListener = (taskId: string, event: TaskEvent) => void;
 
@@ -30,6 +33,8 @@ export interface TaskManagerOptions {
   config: Config;
   registry: AdapterRegistry;
   store: SessionStore;
+  /** 读取机器上仍存在的 Trae 会话；返回 null 表示无法判定，此时不裁剪历史任务。 */
+  sessionsByProject?: () => Promise<Map<string, Set<string>> | null>;
 }
 
 interface QueueItem {
@@ -49,6 +54,11 @@ function countsConcurrency(backend: BackendId): boolean {
   return backend === 'acp' || backend === 'exec';
 }
 
+/** 运行中/排队中的任务不允许被对账清理。 */
+function isPrunableStatus(status: TaskStatus): boolean {
+  return status !== 'running' && status !== 'queued';
+}
+
 /**
  * 统一任务管理层：路径校验、并发排队、事件持久化与任务路由。
  */
@@ -56,6 +66,9 @@ export class TaskManager {
   private readonly config: Config;
   private readonly registry: AdapterRegistry;
   private readonly store: SessionStore;
+  private readonly sessionsByProject: () => Promise<
+    Map<string, Set<string>> | null
+  >;
 
   private readonly listeners = new Set<EventListener>();
   private readonly summaries = new Map<string, TaskSummary>();
@@ -68,11 +81,14 @@ export class TaskManager {
   private refreshTimer: NodeJS.Timeout | null = null;
   private pumping = false;
   private pendingSlots = 0;
+  private lastReconcileAt = 0;
+  private reconciling = false;
 
   constructor(options: TaskManagerOptions) {
     this.config = options.config;
     this.registry = options.registry;
     this.store = options.store;
+    this.sessionsByProject = options.sessionsByProject ?? loadTraeSessions;
     this.unsubscribe = this.registry.onEvent((taskId, event) =>
       this.handleEvent(taskId, event),
     );
@@ -157,20 +173,24 @@ export class TaskManager {
   }
 
   async listTasks(filter: TaskFilter = {}): Promise<TaskSummary[]> {
-    const merged = new Map<string, TaskSummary>();
-
-    for (const task of this.store.list(filter)) merged.set(task.id, task);
-
-    let live: TaskSummary[];
+    let live: TaskSummary[] = [];
     try {
-      live = await this.registry.listTasks(filter);
+      // 取不带过滤的实时全集，用于对账（判断机器上哪些任务已不存在）。
+      live = await this.registry.listTasks();
     } catch (error) {
       logger.warn('查询适配器任务失败', {
         error: error instanceof Error ? error.message : String(error),
       });
-      live = [];
     }
-    for (const task of live) merged.set(task.id, task);
+
+    await this.reconcile(live);
+
+    const merged = new Map<string, TaskSummary>();
+
+    for (const task of this.store.list(filter)) merged.set(task.id, task);
+    for (const task of live) {
+      if (matchesFilter(task, filter)) merged.set(task.id, task);
+    }
 
     for (const task of this.summaries.values()) {
       if (task.status !== 'queued') continue;
@@ -222,6 +242,77 @@ export class TaskManager {
       if (aRunning !== bRunning) return aRunning - bRunning;
       return b.updatedAt - a.updatedAt;
     });
+  }
+
+  /**
+   * 与机器上的真实会话对账，清理已删除的历史任务（5s 节流）。
+   * 仅处理非运行中的任务，任何无法判定的情况都不裁剪。
+   */
+  private async reconcile(live: TaskSummary[]): Promise<void> {
+    if (this.reconciling) return;
+    const now = Date.now();
+    if (now - this.lastReconcileAt < RECONCILE_INTERVAL_MS) return;
+    this.reconciling = true;
+    this.lastReconcileAt = now;
+    try {
+      const known = this.knownTasks();
+
+      const readAdapter = this.registry.get('desktop-read');
+      if (readAdapter) {
+        const info = await readAdapter.info();
+        if (info.available) {
+          const liveIds = new Set(
+            live
+              .filter((task) => task.backend === 'desktop-read')
+              .map((task) => task.id),
+          );
+          for (const [id, task] of known) {
+            if (task.backend !== 'desktop-read') continue;
+            if (!isPrunableStatus(task.status)) continue;
+            if (liveIds.has(id)) continue;
+            this.forget(id);
+          }
+        }
+      }
+
+      const sessions = await this.sessionsByProject();
+      if (sessions) {
+        const normalized = new Map<string, Set<string>>();
+        for (const [projectPath, ids] of sessions) {
+          normalized.set(path.resolve(projectPath), ids);
+        }
+        for (const [id, task] of known) {
+          if (task.backend !== 'desktop-extension') continue;
+          if (!task.sessionId || !task.projectPath) continue;
+          if (!isPrunableStatus(task.status)) continue;
+          const ids = normalized.get(path.resolve(task.projectPath));
+          if (!ids) continue;
+          if (!ids.has(task.sessionId)) this.forget(id);
+        }
+      }
+    } catch (error) {
+      logger.warn('历史任务对账失败', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      this.reconciling = false;
+    }
+  }
+
+  /** 汇总当前已知任务（持久化 + 内存摘要）。 */
+  private knownTasks(): Map<string, TaskSummary> {
+    const tasks = new Map<string, TaskSummary>();
+    for (const task of this.store.list()) tasks.set(task.id, task);
+    for (const [id, task] of this.summaries) tasks.set(id, { ...task });
+    return tasks;
+  }
+
+  private forget(taskId: string): void {
+    this.store.remove(taskId);
+    this.summaries.delete(taskId);
+    this.taskBackends.delete(taskId);
+    this.pendingRefresh.delete(taskId);
+    logger.info('已清理机器上不存在的历史任务', { taskId });
   }
 
   getTask(taskId: string): TaskSummary | undefined {

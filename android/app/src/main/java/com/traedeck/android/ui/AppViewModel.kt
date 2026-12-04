@@ -444,8 +444,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun onSocketUpdate(update: SocketUpdate) {
         when (update) {
-            SocketUpdate.Connected -> _state.update {
-                it.copy(socketConnected = true, socketMessage = null)
+            SocketUpdate.Connected -> {
+                _state.update {
+                    it.copy(socketConnected = true, socketMessage = null)
+                }
+                // 连接建立后与机器同步一次历史任务，确保桌面端已删除的会话不再残留。
+                _state.value.selectedMachine?.let { machine ->
+                    viewModelScope.launch { refresh(machine) }
+                }
             }
             is SocketUpdate.Disconnected -> _state.update {
                 it.copy(socketConnected = false, socketMessage = update.message ?: "正在重连")

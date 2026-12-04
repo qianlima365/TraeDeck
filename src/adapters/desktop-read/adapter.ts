@@ -32,6 +32,8 @@ interface DesktopTaskState {
   lastText?: string;
   events: TaskEvent[];
   dedupe: Set<string>;
+  /** 该任务事件来源的缓存文件，用于感知文件被删除。 */
+  files: Set<string>;
 }
 
 function expandHome(input: string): string {
@@ -213,6 +215,8 @@ export class DesktopReadAdapter implements AgentAdapter {
     if (filter?.source && filter.source !== 'desktop') return [];
     if (filter?.backend && filter.backend !== 'desktop-read') return [];
 
+    this.pruneMissingFiles();
+
     const summaries: TaskSummary[] = [];
     for (const state of this.tasks.values()) {
       if (filter?.status && filter.status !== state.status) continue;
@@ -281,9 +285,11 @@ export class DesktopReadAdapter implements AgentAdapter {
         updatedAt: ts,
         events: [],
         dedupe: new Set(),
+        files: new Set(),
       };
       this.tasks.set(record.task_id, state);
     }
+    state.files.add(file);
     if (ts > state.updatedAt) state.updatedAt = ts;
 
     const data = this.parseData(record.data);
@@ -449,6 +455,21 @@ export class DesktopReadAdapter implements AgentAdapter {
       }
     }
     return asRecord(raw);
+  }
+
+  /** 缓存文件全部被删除的任务视为已不存在。 */
+  private pruneMissingFiles(): void {
+    for (const [taskId, state] of this.tasks) {
+      if (state.files.size === 0) continue;
+      let exists = false;
+      for (const file of state.files) {
+        if (fs.existsSync(file)) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) this.tasks.delete(taskId);
+    }
   }
 
   private toSummary(state: DesktopTaskState): TaskSummary {

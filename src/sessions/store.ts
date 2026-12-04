@@ -91,6 +91,12 @@ export class SessionStore {
     this.scheduleFlush();
   }
 
+  remove(taskId: string): void {
+    const hadTask = this.tasks.delete(taskId);
+    const hadEvents = this.events.delete(taskId);
+    if (hadTask || hadEvents) this.scheduleFlush();
+  }
+
   appendEvent(taskId: string, event: TaskEvent): void {
     const list = this.events.get(taskId) ?? [];
     list.push(event);
