@@ -26,6 +26,8 @@ const TERMINAL_STATUSES: ReadonlySet<TaskStatus> = new Set([
 
 const REFRESH_DELAY_MS = 100;
 const RECONCILE_INTERVAL_MS = 5_000;
+// 工作区已无会话时，宽限一段时间再清理，避免新任务尚未写入 Trae 存储就被误删。
+const EMPTY_WORKSPACE_GRACE_MS = 10 * 60_000;
 
 type EventListener = (taskId: string, event: TaskEvent) => void;
 
@@ -283,11 +285,21 @@ export class TaskManager {
         }
         for (const [id, task] of known) {
           if (task.backend !== 'desktop-extension') continue;
-          if (!task.sessionId || !task.projectPath) continue;
+          if (!task.projectPath) continue;
           if (!isPrunableStatus(task.status)) continue;
           const ids = normalized.get(path.resolve(task.projectPath));
           if (!ids) continue;
-          if (!ids.has(task.sessionId)) this.forget(id);
+
+          // 该工作区已无任何 Trae 会话（含旧版本创建、没有 sessionId 的任务）。
+          if (ids.size === 0) {
+            if (now - task.updatedAt >= EMPTY_WORKSPACE_GRACE_MS) {
+              this.forget(id);
+            }
+            continue;
+          }
+
+          // 有会话列表但任务的会话不在其中，说明该会话已在 Trae 中删除。
+          if (task.sessionId && !ids.has(task.sessionId)) this.forget(id);
         }
       }
     } catch (error) {

@@ -50,7 +50,7 @@ async function createWorkspace(
   }
 }
 
-test('按项目聚合现存会话，并跳过缺少会话键的工作区', async () => {
+test('按项目聚合现存会话，缺键工作区视为空会话', async () => {
   clearTraeSessionsCache();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'traedeck-trae-'));
   const project = path.join(tmp, 'project');
@@ -73,7 +73,23 @@ test('按项目聚合现存会话，并跳过缺少会话键的工作区', async
     [...(sessions.get(path.resolve(project)) ?? [])].sort(),
     ['s1', 's2', 's3'],
   );
-  assert.equal(sessions.has(path.resolve(other)), false, '缺键工作区应被跳过');
+  assert.deepEqual(
+    sessions.get(path.resolve(other)),
+    new Set<string>(),
+    '缺键工作区应视为空会话',
+  );
+});
+
+test('所有工作区都缺少会话键时返回 null（存储格式可能变化）', async () => {
+  clearTraeSessionsCache();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'traedeck-trae-'));
+  const project = path.join(tmp, 'no-key');
+  fs.mkdirSync(project, { recursive: true });
+
+  await createWorkspace(tmp, 'hash', pathToFileURL(project).href, undefined);
+
+  const sessions = await loadTraeSessions([tmp]);
+  assert.equal(sessions, null);
 });
 
 test('会话键存在但列表为空时返回空集合', async () => {

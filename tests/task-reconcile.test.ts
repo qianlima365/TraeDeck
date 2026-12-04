@@ -72,11 +72,26 @@ test('清理机器上已删除的终态会话，保留存活与运行中任务',
     }),
   );
   store.upsert(
+    task('desktop-ext:empty-old', {
+      projectPath: '/tmp/empty',
+      updatedAt: 1,
+    }),
+  );
+  store.upsert(
+    task('desktop-ext:empty-new', {
+      projectPath: '/tmp/empty',
+      updatedAt: Date.now(),
+    }),
+  );
+  store.upsert(
     task('acp:keep', { backend: 'acp', sessionId: 'gone', source: 'cli' }),
   );
 
   const manager = createManager(store, [], async () => {
-    return new Map([['/tmp/project', new Set(['alive'])]]);
+    return new Map([
+      ['/tmp/project', new Set(['alive'])],
+      ['/tmp/empty', new Set<string>()],
+    ]);
   });
 
   const tasks = await manager.listTasks();
@@ -85,6 +100,7 @@ test('清理机器上已删除的终态会话，保留存活与运行中任务',
   assert.deepEqual(ids, [
     'acp:keep',
     'desktop-ext:alive',
+    'desktop-ext:empty-new',
     'desktop-ext:running',
     'desktop-ext:unknown-project',
   ]);

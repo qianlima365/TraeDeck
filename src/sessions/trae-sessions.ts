@@ -79,7 +79,9 @@ export async function loadTraeSessions(
   }
 
   const result: SessionsByProject = new Map();
-  let scanned = 0;
+  // 记录真正读到会话键的工作区数量：若一个都没有，说明 Trae 存储格式可能变化，
+  // 此时返回 null 让调用方放弃裁剪，避免误删。
+  let foundKey = 0;
 
   for (const dir of dirs) {
     const storageRoot = path.join(dir, 'User', 'workspaceStorage');
@@ -99,21 +101,24 @@ export async function loadTraeSessions(
       const dbPath = path.join(workspaceDir, 'state.vscdb');
       if (!fs.existsSync(dbPath)) continue;
 
-      const sessionIds = readSessionIds(sqlite, dbPath);
-      // 键缺失或解析失败视为无法判定，跳过该工作区以免误删。
-      if (!sessionIds) continue;
+      const read = readSessionIds(sqlite, dbPath);
+      // 读取失败或解析失败视为无法判定，跳过该工作区以免误删。
+      if (read.kind === 'unknown') continue;
 
-      scanned += 1;
+      const ids = read.kind === 'ok' ? read.ids : undefined;
+      if (ids) foundKey += 1;
+
       const existing = result.get(projectPath);
       if (existing) {
-        for (const id of sessionIds) existing.add(id);
+        if (ids) for (const id of ids) existing.add(id);
       } else {
-        result.set(projectPath, sessionIds);
+        // 工作区存在但会话键缺失，视为该工作区已没有任何 Trae 会话。
+        result.set(projectPath, ids ?? new Set());
       }
     }
   }
 
-  if (scanned === 0) {
+  if (foundKey === 0) {
     cache.set(cacheKey, { at: now, data: null });
     return null;
   }
@@ -174,28 +179,34 @@ function resolveFolder(value: unknown): string | undefined {
   return path.isAbsolute(value) ? path.resolve(value) : undefined;
 }
 
+type SessionRead =
+  | { kind: 'ok'; ids: Set<string> }
+  | { kind: 'missing' }
+  | { kind: 'unknown' };
+
 function readSessionIds(
   sqlite: SqliteModule,
   dbPath: string,
-): Set<string> | null {
+): SessionRead {
   let db: SqliteDatabase | undefined;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
     const row = db
       .prepare('SELECT value FROM ItemTable WHERE key = ?')
       .get(STORAGE_KEY) as { value?: unknown } | undefined;
-    if (!row) return null;
+    if (!row) return { kind: 'missing' };
 
     const text = decodeValue(row.value);
-    if (!text) return null;
+    if (!text) return { kind: 'unknown' };
 
-    return parseSessionIds(text);
+    const ids = parseSessionIds(text);
+    return ids ? { kind: 'ok', ids } : { kind: 'unknown' };
   } catch (error) {
     logger.debug('读取 Trae 工作区会话失败', {
       file: dbPath,
       error: error instanceof Error ? error.message : String(error),
     });
-    return null;
+    return { kind: 'unknown' };
   } finally {
     try {
       db?.close();
