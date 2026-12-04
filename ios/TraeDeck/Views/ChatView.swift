@@ -302,7 +302,7 @@ private struct MessageBubble: View {
                     Text(event.text ?? "")
                         .foregroundStyle(.white)
                 } else {
-                    MarkdownText(event.text ?? "")
+                    MarkdownText(markdown: event.text ?? "")
                     if let metaText {
                         Text(metaText)
                             .font(.caption2)

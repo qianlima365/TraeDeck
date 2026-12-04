@@ -87,13 +87,25 @@ struct PermissionOption: Codable, Hashable {
     var kind: String?
 }
 
-enum JSONValue: Decodable, Hashable {
+enum JSONValue: Codable, Hashable {
     case string(String)
     case number(Double)
     case bool(Bool)
     case object([String: JSONValue])
     case array([JSONValue])
     case null
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case let .string(value): try container.encode(value)
+        case let .number(value): try container.encode(value)
+        case let .bool(value): try container.encode(value)
+        case let .object(value): try container.encode(value)
+        case let .array(value): try container.encode(value)
+        case .null: try container.encodeNil()
+        }
+    }
 
     var display: String {
         switch self {
@@ -114,7 +126,7 @@ enum JSONValue: Decodable, Hashable {
         }
     }
 
-    private var jsonValue: Any {
+    fileprivate var jsonValue: Any {
         switch self {
         case let .string(value): return value
         case let .number(value): return value

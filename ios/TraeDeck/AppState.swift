@@ -161,9 +161,10 @@ final class AppState: ObservableObject {
         defer {
             if scoped { url.stopAccessingSecurityScopedResource() }
         }
-        guard let data = try? await Task.detached(priority: .userInitiated) {
+        let loaded = try? await Task.detached(priority: .userInitiated) {
             try Data(contentsOf: url)
-        }.value else {
+        }.value
+        guard let data = loaded else {
             throw UploadError.unreadable
         }
         guard data.count <= 25 * 1024 * 1024 else {
@@ -464,7 +465,7 @@ final class AppState: ObservableObject {
                 index = result.lastIndex { $0.type == "tool_call" && $0.name == event.name }
             }
         case "permission":
-            index = result.lastIndex { $0.type == "permission" && $0.requestId == event.requestID }
+            index = result.lastIndex { $0.type == "permission" && $0.requestId == event.requestId }
         default:
             break
         }
