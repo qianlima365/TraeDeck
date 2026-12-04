@@ -135,17 +135,62 @@ fun TaskListScreen(
                     }
                 }
             } else {
+                val groups = tasks
+                    .groupBy { it.projectPath ?: "" }
+                    .toList()
+                    .sortedBy { projectName(it.first) }
+
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(tasks, key = TaskSummary::id) { task ->
-                        TaskCard(task = task, onClick = { onOpenTask(task.id) })
+                    groups.forEach { (projectPath, projectTasks) ->
+                        item(key = "project:$projectPath") {
+                            ProjectHeader(
+                                projectPath = projectPath,
+                                count = projectTasks.size,
+                            )
+                        }
+                        items(projectTasks, key = TaskSummary::id) { task ->
+                            TaskCard(task = task, onClick = { onOpenTask(task.id) })
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ProjectHeader(projectPath: String, count: Int) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                projectName(projectPath),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "$count 个任务",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            projectPath,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun projectName(projectPath: String): String {
+    if (projectPath.isBlank()) return "未分类"
+    return projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { projectPath }
 }
 
 @Composable

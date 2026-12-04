@@ -24,6 +24,19 @@ struct TaskListView: View {
         state.tasks.filter { state.filter == "all" || $0.status == state.filter }
     }
 
+    private var projectGroups: [(path: String, tasks: [TaskSummary])] {
+        Dictionary(grouping: filteredTasks) { $0.projectPath ?? "" }
+            .map { (path: $0.key, tasks: $0.value) }
+            .sorted {
+                projectName($0.path).localizedStandardCompare(projectName($1.path)) == .orderedAscending
+            }
+    }
+
+    private func projectName(_ path: String) -> String {
+        if path.isEmpty { return "未分类" }
+        return path.split(separator: "/").last.map(String.init) ?? path
+    }
+
     var body: some View {
         List {
             Section {
@@ -56,15 +69,25 @@ struct TaskListView: View {
                 )
                 .listRowBackground(Color.clear)
             } else {
-                Section("任务") {
-                    ForEach(filteredTasks) { task in
-                        Button {
-                            state.openTask(task.id)
-                            route = .task(task.id)
-                        } label: {
-                            TaskRow(task: task)
+                ForEach(projectGroups, id: \.path) { group in
+                    Section {
+                        ForEach(group.tasks) { task in
+                            Button {
+                                state.openTask(task.id)
+                                route = .task(task.id)
+                            } label: {
+                                TaskRow(task: task)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                    } header: {
+                        HStack {
+                            Text(projectName(group.path))
+                            Spacer()
+                            Text("\(group.tasks.count) 个任务")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }

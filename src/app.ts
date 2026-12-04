@@ -25,10 +25,15 @@ export async function startApp(config: Config = loadConfig()): Promise<AppContex
   ensureStateDir();
 
   const store = new SessionStore();
-  const registry = new AdapterRegistry(config, (taskId) => store.get(taskId));
+  let manager: TaskManager | undefined;
+  const registry = new AdapterRegistry(
+    config,
+    (taskId) => manager?.peekTask(taskId) ?? store.get(taskId),
+  );
   await registry.initAll();
 
-  const manager = new TaskManager({ config, registry, store });
+  manager = new TaskManager({ config, registry, store });
+  const runningManager = manager;
   const auth = new AuthManager();
   const machine = machineInfo();
   const discovery = new DiscoveryService({
@@ -39,7 +44,7 @@ export async function startApp(config: Config = loadConfig()): Promise<AppContex
   });
   const server = await startServer({
     config,
-    manager,
+    manager: runningManager,
     registry,
     auth,
     discovery,
@@ -63,11 +68,20 @@ export async function startApp(config: Config = loadConfig()): Promise<AppContex
         try {
           await registry.disposeAll();
         } finally {
-          await manager.flush();
+          await runningManager.flush();
         }
       }
     }
   };
 
-  return { config, store, registry, manager, auth, server, discovery, stop };
+  return {
+    config,
+    store,
+    registry,
+    manager: runningManager,
+    auth,
+    server,
+    discovery,
+    stop,
+  };
 }

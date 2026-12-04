@@ -1,38 +1,47 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {
+  listPageTargets,
+  matchPage,
+  readChatTurns,
+  readSidebarTasks,
+} from '../adapters/desktop-extension/chat-dom.js';
+import type {
+  ChatTurn,
+  SidebarTask,
+} from '../adapters/desktop-extension/chat-dom.js';
 import { logger } from '../logger.js';
 
-const CACHE_TTL_MS = 30_000;
-const STORAGE_KEY = 'memento/icube-ai-agent-storage';
+const CACHE_TTL_MS = 2_000;
+const CDP_PORT = Number(process.env.TRAEDECK_CDP_PORT || 9222);
 
-/** 项目绝对路径 → 该工作区当前仍存在的 Trae 会话 ID 集合。 */
-export type SessionsByProject = Map<string, Set<string>>;
-
-interface SqliteDatabase {
-  prepare(sql: string): {
-    get(...params: unknown[]): unknown;
-  };
-  close(): void;
+export interface TraeSessionInfo {
+  /** 任务标题。 */
+  title?: string;
+  /** 时间（毫秒），由侧边栏时间文本解析得到。 */
+  updatedAt?: number;
+  /** 侧边栏状态文本，例如「进行中」「任务完成」。 */
+  statusText?: string;
+  /** 侧边栏时间文本，例如「16:36」。 */
+  timeText?: string;
+  /** 该会话是否在窗口中被选中（聊天面板正在展示它）。 */
+  selected?: boolean;
 }
 
-interface SqliteModule {
-  DatabaseSync: new (
-    file: string,
-    options?: { readOnly?: boolean },
-  ) => SqliteDatabase;
+/** 项目绝对路径 → 该项目窗口中的任务列表。 */
+export type SessionsByProject = Map<string, Map<string, TraeSessionInfo>>;
+
+/** 某个窗口页面的任务列表。 */
+export interface ProjectTaskPage {
+  projectPath: string;
+  tasks: SidebarTask[];
 }
 
-const cache = new Map<string, { at: number; data: SessionsByProject | null }>();
-
-let sqlitePromise: Promise<SqliteModule | null> | undefined;
-
-// 通过 Function 转发的动态 import：避免旧版 @types/node 缺少 node:sqlite 声明时编译失败。
-const dynamicImport = new Function(
-  'specifier',
-  'return import(specifier)',
-) as (specifier: string) => Promise<unknown>;
+const cache = new Map<
+  string,
+  { at: number; data: SessionsByProject | null }
+>();
 
 /** 按运行平台返回 Trae 配置目录候选。 */
 export function traeConfigDirs(): string[] {
@@ -61,8 +70,8 @@ export function clearTraeSessionsCache(): void {
 }
 
 /**
- * 读取 Trae 各工作区当前仍存在的会话。
- * 返回 null 表示无法判定（node:sqlite 不可用或未发现可读工作区），调用方不得据此裁剪。
+ * 读取每个打开的 Trae 窗口中的任务列表（按项目归类）。
+ * 返回 null 表示无法判定（找不到窗口状态或 CDP 页面），调用方不得据此裁剪。
  */
 export async function loadTraeSessions(
   dirs: string[] = traeConfigDirs(),
@@ -72,175 +81,172 @@ export async function loadTraeSessions(
   const cached = cache.get(cacheKey);
   if (cached && now - cached.at < CACHE_TTL_MS) return cached.data;
 
-  const sqlite = await loadSqlite();
-  if (!sqlite) {
+  const openProjects = await readOpenedProjects(dirs);
+  if (openProjects === null) {
+    cache.set(cacheKey, { at: now, data: null });
+    return null;
+  }
+  if (openProjects.size === 0) {
+    cache.set(cacheKey, { at: now, data: new Map() });
+    return new Map();
+  }
+
+  let targets: Awaited<ReturnType<typeof listPageTargets>>;
+  try {
+    targets = await listPageTargets(CDP_PORT);
+  } catch {
+    targets = [];
+  }
+  if (targets.length === 0) {
+    // CDP 不可用时无法判定，避免把任务全部隐藏。
     cache.set(cacheKey, { at: now, data: null });
     return null;
   }
 
-  const result: SessionsByProject = new Map();
-  // 记录真正读到会话键的工作区数量：若一个都没有，说明 Trae 存储格式可能变化，
-  // 此时返回 null 让调用方放弃裁剪，避免误删。
-  let foundKey = 0;
-
-  for (const dir of dirs) {
-    const storageRoot = path.join(dir, 'User', 'workspaceStorage');
-    let entries: fs.Dirent[];
+  const pages: ProjectTaskPage[] = [];
+  for (const projectPath of openProjects) {
+    const page = matchPage(targets, projectPath);
+    if (!page) continue;
     try {
-      entries = await fs.promises.readdir(storageRoot, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const workspaceDir = path.join(storageRoot, entry.name);
-      const projectPath = await readWorkspaceFolder(workspaceDir);
-      if (!projectPath) continue;
-
-      const dbPath = path.join(workspaceDir, 'state.vscdb');
-      if (!fs.existsSync(dbPath)) continue;
-
-      const read = readSessionIds(sqlite, dbPath);
-      // 读取失败或解析失败视为无法判定，跳过该工作区以免误删。
-      if (read.kind === 'unknown') continue;
-
-      const ids = read.kind === 'ok' ? read.ids : undefined;
-      if (ids) foundKey += 1;
-
-      const existing = result.get(projectPath);
-      if (existing) {
-        if (ids) for (const id of ids) existing.add(id);
-      } else {
-        // 工作区存在但会话键缺失，视为该工作区已没有任何 Trae 会话。
-        result.set(projectPath, ids ?? new Set());
-      }
+      const tasks = await readSidebarTasks(page.wsUrl);
+      pages.push({ projectPath, tasks });
+    } catch (error) {
+      logger.debug('读取 Trae 任务列表失败', {
+        projectPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
-  if (foundKey === 0) {
+  if (pages.length === 0) {
     cache.set(cacheKey, { at: now, data: null });
     return null;
   }
 
+  const result = buildSessionsByProject(pages);
   cache.set(cacheKey, { at: now, data: result });
   return result;
 }
 
-async function loadSqlite(): Promise<SqliteModule | null> {
-  if (!sqlitePromise) {
-    sqlitePromise = (async () => {
-      try {
-        const mod = (await dynamicImport('node:sqlite')) as SqliteModule;
-        return typeof mod.DatabaseSync === 'function' ? mod : null;
-      } catch (error) {
-        logger.debug('当前 Node 不支持 node:sqlite，跳过桌面会话对账', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return null;
-      }
-    })();
+/**
+ * 读取指定会话的聊天记录。
+ * 仅当该会话在对应 Trae 窗口中被选中时可用；否则返回 null。
+ */
+export async function readSelectedSessionTurns(
+  sessionId: string,
+): Promise<ChatTurn[] | null> {
+  const openProjects = await readOpenedProjects(traeConfigDirs());
+  if (!openProjects) return null;
+
+  let targets: Awaited<ReturnType<typeof listPageTargets>>;
+  try {
+    targets = await listPageTargets(CDP_PORT);
+  } catch {
+    return null;
   }
-  return sqlitePromise;
+
+  for (const projectPath of openProjects) {
+    const page = matchPage(targets, projectPath);
+    if (!page) continue;
+
+    let tasks: SidebarTask[];
+    try {
+      tasks = await readSidebarTasks(page.wsUrl);
+    } catch {
+      continue;
+    }
+
+    const hit = tasks.find((task) => task.sessionId === sessionId);
+    if (!hit) continue;
+    // 未选中的会话，聊天面板展示的是别的内容，不能误读。
+    if (!hit.selected) return null;
+
+    try {
+      return await readChatTurns(page.wsUrl);
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
-async function readWorkspaceFolder(
-  workspaceDir: string,
-): Promise<string | undefined> {
-  let text: string;
-  try {
-    text = await fs.promises.readFile(
-      path.join(workspaceDir, 'workspace.json'),
-      'utf8',
-    );
-  } catch {
-    return undefined;
+/** 把各窗口的任务列表汇总为「项目 → 会话」映射（纯函数，便于测试）。 */
+export function buildSessionsByProject(
+  pages: ProjectTaskPage[],
+): SessionsByProject {
+  const result: SessionsByProject = new Map();
+  for (const page of pages) {
+    let byId = result.get(page.projectPath);
+    if (!byId) {
+      byId = new Map();
+      result.set(page.projectPath, byId);
+    }
+    for (const task of page.tasks) {
+      if (!task.sessionId) continue;
+      const existing = byId.get(task.sessionId);
+      const next: TraeSessionInfo = {
+        title: task.title.trim() || existing?.title,
+        statusText: task.statusText || existing?.statusText,
+        timeText: task.timeText || existing?.timeText,
+        updatedAt: existing?.updatedAt,
+        selected: task.selected || existing?.selected,
+      };
+      byId.set(task.sessionId, next);
+    }
   }
+  return result;
+}
 
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return undefined;
+/**
+ * 读取 Trae 当前打开的窗口对应的项目目录。
+ * 返回 null 表示无法判定（storage.json 不存在或不可解析）。
+ */
+async function readOpenedProjects(
+  dirs: string[],
+): Promise<Set<string> | null> {
+  for (const dir of dirs) {
+    const file = path.join(dir, 'User', 'globalStorage', 'storage.json');
+    let text: string;
+    try {
+      text = await fs.promises.readFile(file, 'utf8');
+    } catch {
+      continue;
+    }
+
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    if (typeof raw !== 'object' || raw === null) continue;
+
+    const state = (raw as { windowsState?: unknown }).windowsState;
+    if (typeof state !== 'object' || state === null) continue;
+    const opened = (state as { openedWindows?: unknown }).openedWindows;
+    if (!Array.isArray(opened)) continue;
+
+    const projects = new Set<string>();
+    for (const item of opened) {
+      if (typeof item !== 'object' || item === null) continue;
+      const record = item as { folder?: unknown; workspace?: unknown };
+      const folder =
+        resolveFolder(record.folder) ?? resolveFolder(record.workspace);
+      if (folder) projects.add(folder);
+    }
+    return projects;
   }
-  if (typeof raw !== 'object' || raw === null) return undefined;
-  return resolveFolder((raw as { folder?: unknown }).folder);
+  return null;
 }
 
 function resolveFolder(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
   if (value.startsWith('file://')) {
     try {
-      return path.resolve(fileURLToPath(value));
+      return path.resolve(decodeURIComponent(value.slice('file://'.length)));
     } catch {
       return undefined;
     }
   }
   return path.isAbsolute(value) ? path.resolve(value) : undefined;
-}
-
-type SessionRead =
-  | { kind: 'ok'; ids: Set<string> }
-  | { kind: 'missing' }
-  | { kind: 'unknown' };
-
-function readSessionIds(
-  sqlite: SqliteModule,
-  dbPath: string,
-): SessionRead {
-  let db: SqliteDatabase | undefined;
-  try {
-    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    const row = db
-      .prepare('SELECT value FROM ItemTable WHERE key = ?')
-      .get(STORAGE_KEY) as { value?: unknown } | undefined;
-    if (!row) return { kind: 'missing' };
-
-    const text = decodeValue(row.value);
-    if (!text) return { kind: 'unknown' };
-
-    const ids = parseSessionIds(text);
-    return ids ? { kind: 'ok', ids } : { kind: 'unknown' };
-  } catch (error) {
-    logger.debug('读取 Trae 工作区会话失败', {
-      file: dbPath,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return { kind: 'unknown' };
-  } finally {
-    try {
-      db?.close();
-    } catch {
-      // 忽略关闭失败
-    }
-  }
-}
-
-function decodeValue(value: unknown): string | undefined {
-  if (typeof value === 'string') return value;
-  if (value instanceof Uint8Array) return Buffer.from(value).toString('utf8');
-  return undefined;
-}
-
-function parseSessionIds(text: string): Set<string> | null {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (typeof raw !== 'object' || raw === null) return null;
-
-  const list = (raw as { list?: unknown }).list;
-  if (!Array.isArray(list)) return null;
-
-  const ids = new Set<string>();
-  for (const item of list) {
-    if (typeof item !== 'object' || item === null) continue;
-    const sessionId = (item as { sessionId?: unknown }).sessionId;
-    if (typeof sessionId === 'string' && sessionId.length > 0) {
-      ids.add(sessionId);
-    }
-  }
-  return ids;
 }

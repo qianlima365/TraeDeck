@@ -1002,8 +1002,29 @@ function renderTasks() {
     return (b.updatedAt || 0) - (a.updatedAt || 0);
   });
 
+  const groups = new Map();
   for (const task of sorted) {
-    list.append(taskCard(task));
+    const key = task.projectPath || '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(task);
+  }
+  const ordered = [...groups.entries()].sort((a, b) =>
+    (lastPathSegment(a[0]) || '未分类').localeCompare(
+      lastPathSegment(b[0]) || '未分类',
+      'zh-Hans-CN',
+    ),
+  );
+
+  for (const [projectPath, groupTasks] of ordered) {
+    list.append(
+      el('div', { class: 'task-group-title' }, [
+        el('span', { class: 'task-group-name' }, lastPathSegment(projectPath) || '未分类'),
+        el('span', { class: 'task-group-count' }, `${groupTasks.length} 个任务`),
+      ]),
+    );
+    for (const task of groupTasks) {
+      list.append(taskCard(task));
+    }
   }
 }
 

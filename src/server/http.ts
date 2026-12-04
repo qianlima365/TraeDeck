@@ -415,12 +415,15 @@ async function handleRequest(
     } catch {
       throw new HttpError(400, '无效的任务 ID');
     }
-    const task = options.manager.getTask(taskId);
+    const task = await options.manager.resolveTask(taskId);
     if (!task) {
       sendJson(res, 404, { error: `未找到任务：${taskId}` });
       return;
     }
-    sendJson(res, 200, { task, events: options.manager.getEvents(taskId) });
+    sendJson(res, 200, {
+      task,
+      events: await options.manager.resolveTaskEvents(taskId),
+    });
     return;
   }
 

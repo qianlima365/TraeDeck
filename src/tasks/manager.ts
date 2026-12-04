@@ -6,7 +6,15 @@ import type { Config } from '../config.js';
 import { logger } from '../logger.js';
 import { assertWithinRoots } from '../projects.js';
 import type { SessionStore } from '../sessions/store.js';
-import { loadTraeSessions } from '../sessions/trae-sessions.js';
+import {
+  loadTraeSessions,
+  readSelectedSessionTurns,
+} from '../sessions/trae-sessions.js';
+import type {
+  SessionsByProject,
+  TraeSessionInfo,
+} from '../sessions/trae-sessions.js';
+import type { ChatTurn } from '../adapters/desktop-extension/chat-dom.js';
 import type {
   ApprovalDecision,
   BackendId,
@@ -26,8 +34,6 @@ const TERMINAL_STATUSES: ReadonlySet<TaskStatus> = new Set([
 
 const REFRESH_DELAY_MS = 100;
 const RECONCILE_INTERVAL_MS = 5_000;
-// 工作区已无会话时，宽限一段时间再清理，避免新任务尚未写入 Trae 存储就被误删。
-const EMPTY_WORKSPACE_GRACE_MS = 10 * 60_000;
 
 type EventListener = (taskId: string, event: TaskEvent) => void;
 
@@ -35,8 +41,10 @@ export interface TaskManagerOptions {
   config: Config;
   registry: AdapterRegistry;
   store: SessionStore;
-  /** 读取机器上仍存在的 Trae 会话；返回 null 表示无法判定，此时不裁剪历史任务。 */
-  sessionsByProject?: () => Promise<Map<string, Set<string>> | null>;
+  /** 读取机器上当前打开的 Trae 会话；返回 null 表示无法判定。 */
+  sessionsByProject?: () => Promise<SessionsByProject | null>;
+  /** 读取指定会话的聊天记录（仅选中会话可用）；返回 null 表示读不到。 */
+  readSessionTurns?: (sessionId: string) => Promise<ChatTurn[] | null>;
 }
 
 interface QueueItem {
@@ -56,9 +64,91 @@ function countsConcurrency(backend: BackendId): boolean {
   return backend === 'acp' || backend === 'exec';
 }
 
+function collectOpenSessionIds(
+  sessions: SessionsByProject | null,
+): Set<string> | null {
+  if (!sessions) return null;
+  const ids = new Set<string>();
+  for (const byId of sessions.values()) {
+    for (const id of byId.keys()) ids.add(id);
+  }
+  return ids;
+}
+
+/** Trae 侧边栏状态文本 → 任务状态。 */
+function sidebarStatus(text: string | undefined): TaskStatus {
+  if (!text) return 'idle';
+  if (text.includes('进行中') || text.includes('运行')) return 'running';
+  if (text.includes('失败')) return 'failed';
+  if (text.includes('中断')) return 'interrupted';
+  if (text.includes('取消')) return 'cancelled';
+  if (text.includes('完成')) return 'completed';
+  if (text.includes('排队') || text.includes('待')) return 'queued';
+  return 'idle';
+}
+
+/** 侧边栏时间文本（HH:MM）→ 毫秒时间戳。 */
+function sidebarTime(text: string | undefined): number | undefined {
+  const match = /(\d{1,2}):(\d{2})/.exec(text?.trim() ?? '');
+  if (!match) return undefined;
+  const now = new Date();
+  const date = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    Number(match[1]),
+    Number(match[2]),
+  );
+  // 侧边栏只显示时分；若晚于当前时间则视为昨天。
+  if (date.getTime() > now.getTime() + 5 * 60_000) {
+    date.setDate(date.getDate() - 1);
+  }
+  return date.getTime();
+}
+
 /** 运行中/排队中的任务不允许被对账清理。 */
 function isPrunableStatus(status: TaskStatus): boolean {
   return status !== 'running' && status !== 'queued';
+}
+
+/** 解析 trae:<sessionId> 形式的临时任务 ID。 */
+function parseTraeTaskId(taskId: string): string | undefined {
+  const prefix = 'trae:';
+  if (!taskId.startsWith(prefix)) return undefined;
+  const sessionId = taskId.slice(prefix.length).trim();
+  return sessionId.length > 0 ? sessionId : undefined;
+}
+
+/** 把 Trae 侧边栏中的会话转换为任务摘要。 */
+function sessionTaskSummary(
+  projectPath: string,
+  sessionId: string,
+  info: TraeSessionInfo,
+): TaskSummary {
+  const updatedAt = sidebarTime(info.timeText) ?? info.updatedAt ?? Date.now();
+  return {
+    id: `trae:${sessionId}`,
+    title: info.title?.trim() || `会话 ${sessionId.slice(-6)}`,
+    source: 'desktop',
+    backend: 'desktop-extension',
+    status: sidebarStatus(info.statusText),
+    projectPath,
+    sessionId,
+    startedAt: updatedAt,
+    updatedAt,
+  };
+}
+
+function locateSession(
+  sessions: SessionsByProject | null,
+  sessionId: string,
+): { projectPath: string; info: TraeSessionInfo } | undefined {
+  if (!sessions) return undefined;
+  for (const [projectPath, byId] of sessions) {
+    const info = byId.get(sessionId);
+    if (info) return { projectPath, info };
+  }
+  return undefined;
 }
 
 /**
@@ -68,9 +158,8 @@ export class TaskManager {
   private readonly config: Config;
   private readonly registry: AdapterRegistry;
   private readonly store: SessionStore;
-  private readonly sessionsByProject: () => Promise<
-    Map<string, Set<string>> | null
-  >;
+  private readonly sessionsByProject: () => Promise<SessionsByProject | null>;
+  private readonly readSessionTurns: (sessionId: string) => Promise<ChatTurn[] | null>;
 
   private readonly listeners = new Set<EventListener>();
   private readonly summaries = new Map<string, TaskSummary>();
@@ -91,6 +180,7 @@ export class TaskManager {
     this.registry = options.registry;
     this.store = options.store;
     this.sessionsByProject = options.sessionsByProject ?? loadTraeSessions;
+    this.readSessionTurns = options.readSessionTurns ?? readSelectedSessionTurns;
     this.unsubscribe = this.registry.onEvent((taskId, event) =>
       this.handleEvent(taskId, event),
     );
@@ -145,6 +235,23 @@ export class TaskManager {
     if (this.queue.some((item) => item.summaryId === taskId)) {
       throw new Error('任务正在排队，尚未开始执行');
     }
+
+    // Trae 侧边栏里的临时会话任务：只有该会话正在桌面选中时才能续聊，
+    // 否则扩展注入会把内容发到别的会话里。
+    const sessionId = parseTraeTaskId(taskId);
+    if (sessionId) {
+      const located = locateSession(await this.loadSessions(), sessionId);
+      if (!located) throw new Error(`未找到任务：${taskId}`);
+      if (!located.info.selected) {
+        throw new Error('该会话未在桌面 Trae 中选中，请先在桌面切换到该会话后再发送');
+      }
+      this.summaries.set(
+        taskId,
+        sessionTaskSummary(located.projectPath, sessionId, located.info),
+      );
+      this.taskBackends.set(taskId, 'desktop-extension');
+    }
+
     await this.resolveAdapter(taskId).send(taskId, text);
   }
 
@@ -185,11 +292,27 @@ export class TaskManager {
       });
     }
 
-    await this.reconcile(live);
+    // 机器上当前打开的 Trae 会话（同时用于同步与筛选历史任务）。
+    const sessions = await this.loadSessions();
+    const openIds = collectOpenSessionIds(sessions);
+
+    await this.reconcile(live, sessions);
 
     const merged = new Map<string, TaskSummary>();
 
-    for (const task of this.store.list(filter)) merged.set(task.id, task);
+    for (const task of this.store.list(filter)) {
+      // 只展示机器上仍然打开的会话对应的历史任务。
+      if (
+        openIds &&
+        task.backend === 'desktop-extension' &&
+        task.sessionId &&
+        isPrunableStatus(task.status) &&
+        !openIds.has(task.sessionId)
+      ) {
+        continue;
+      }
+      merged.set(task.id, task);
+    }
     for (const task of live) {
       if (matchesFilter(task, filter)) merged.set(task.id, task);
     }
@@ -199,6 +322,9 @@ export class TaskManager {
       if (!matchesFilter(task, filter)) continue;
       merged.set(task.id, { ...task });
     }
+
+    // 机器上当前打开的 Trae 会话也作为任务展示：新会话自动出现，关闭后自动消失。
+    this.addOpenSessions(merged, filter, sessions);
 
     // 手机下发的桌面任务与其在桌面只读适配器中的同一会话合并：
     // 只保留手机任务，但用桌面任务的实时状态与最新文本刷新它，避免进度丢失。
@@ -247,10 +373,41 @@ export class TaskManager {
   }
 
   /**
-   * 与机器上的真实会话对账，清理已删除的历史任务（5s 节流）。
+   * 把 Trae 当前打开的会话补进任务列表（不持久化）。
+   * 已存在同 sessionId 的任务时不重复添加。
+   */
+  private addOpenSessions(
+    merged: Map<string, TaskSummary>,
+    filter: TaskFilter,
+    sessions: SessionsByProject | null,
+  ): void {
+    if (!sessions) return;
+
+    const knownSessions = new Set<string>();
+    for (const task of merged.values()) {
+      if (task.sessionId) knownSessions.add(task.sessionId);
+    }
+
+    for (const [projectPath, byId] of sessions) {
+      for (const [sessionId, info] of byId) {
+        if (knownSessions.has(sessionId)) continue;
+
+        const summary = sessionTaskSummary(projectPath, sessionId, info);
+        if (!matchesFilter(summary, filter)) continue;
+        merged.set(summary.id, summary);
+        knownSessions.add(sessionId);
+      }
+    }
+  }
+
+  /**
+   * 与机器上的真实会话对账，清理已关闭/已删除的历史任务（5s 节流）。
    * 仅处理非运行中的任务，任何无法判定的情况都不裁剪。
    */
-  private async reconcile(live: TaskSummary[]): Promise<void> {
+  private async reconcile(
+    live: TaskSummary[],
+    sessions: SessionsByProject | null,
+  ): Promise<void> {
     if (this.reconciling) return;
     const now = Date.now();
     if (now - this.lastReconcileAt < RECONCILE_INTERVAL_MS) return;
@@ -277,29 +434,19 @@ export class TaskManager {
         }
       }
 
-      const sessions = await this.sessionsByProject();
-      if (sessions) {
-        const normalized = new Map<string, Set<string>>();
-        for (const [projectPath, ids] of sessions) {
+      const sessionsByProject = sessions;
+      if (sessionsByProject) {
+        const normalized = new Map<string, Map<string, TraeSessionInfo>>();
+        for (const [projectPath, ids] of sessionsByProject) {
           normalized.set(path.resolve(projectPath), ids);
         }
         for (const [id, task] of known) {
           if (task.backend !== 'desktop-extension') continue;
-          if (!task.projectPath) continue;
+          if (!task.sessionId || !task.projectPath) continue;
           if (!isPrunableStatus(task.status)) continue;
           const ids = normalized.get(path.resolve(task.projectPath));
           if (!ids) continue;
-
-          // 该工作区已无任何 Trae 会话（含旧版本创建、没有 sessionId 的任务）。
-          if (ids.size === 0) {
-            if (now - task.updatedAt >= EMPTY_WORKSPACE_GRACE_MS) {
-              this.forget(id);
-            }
-            continue;
-          }
-
-          // 有会话列表但任务的会话不在其中，说明该会话已在 Trae 中删除。
-          if (task.sessionId && !ids.has(task.sessionId)) this.forget(id);
+          if (!ids.has(task.sessionId)) this.forget(id);
         }
       }
     } catch (error) {
@@ -332,8 +479,79 @@ export class TaskManager {
     return summary ? { ...summary } : undefined;
   }
 
+  /** 同步查询任务（供适配器回填），包含内存中的临时任务。 */
+  peekTask(taskId: string): TaskSummary | undefined {
+    return this.getTask(taskId);
+  }
+
+  /** 解析任务详情，支持 Trae 侧边栏里的临时会话任务（trae:<sessionId>）。 */
+  async resolveTask(taskId: string): Promise<TaskSummary | undefined> {
+    const known = this.getTask(taskId);
+    if (known) return known;
+
+    const sessionId = parseTraeTaskId(taskId);
+    if (!sessionId) return undefined;
+
+    const located = locateSession(await this.loadSessions(), sessionId);
+    return located
+      ? sessionTaskSummary(located.projectPath, sessionId, located.info)
+      : undefined;
+  }
+
+  /** 任务事件；临时会话任务从桌面聊天面板读取历史消息。 */
+  async resolveTaskEvents(taskId: string): Promise<TaskEvent[]> {
+    const stored = this.store.getEvents(taskId);
+
+    const sessionId = parseTraeTaskId(taskId);
+    if (!sessionId) return stored;
+
+    let turns: ChatTurn[] | null;
+    try {
+      turns = await this.readSessionTurns(sessionId);
+    } catch {
+      return stored;
+    }
+    if (!turns || turns.length === 0) return stored;
+
+    const task = await this.resolveTask(taskId);
+    let ts = task?.startedAt ?? Date.now();
+    const events: TaskEvent[] = [];
+    for (const turn of turns) {
+      if (turn.user) {
+        ts += 1;
+        events.push({ type: 'message', ts, role: 'user', text: turn.user });
+      }
+      if (turn.assistant) {
+        ts += 1;
+        events.push({
+          type: 'message',
+          ts,
+          role: 'assistant',
+          text: turn.assistant,
+          ...(turn.cost ? { cost: turn.cost } : {}),
+          ...(turn.progress ? { progress: turn.progress } : {}),
+          ...(turn.suggestions && turn.suggestions.length > 0
+            ? { suggestions: turn.suggestions }
+            : {}),
+        });
+      }
+    }
+    return events;
+  }
+
   getEvents(taskId: string): TaskEvent[] {
     return this.store.getEvents(taskId);
+  }
+
+  private async loadSessions(): Promise<SessionsByProject | null> {
+    try {
+      return await this.sessionsByProject();
+    } catch (error) {
+      logger.warn('读取 Trae 打开会话失败', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
   }
 
   onEvent(listener: EventListener): () => void {

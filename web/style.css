@@ -429,6 +429,28 @@ textarea {
 }
 
 /* ---------- 任务列表 ---------- */
+.task-group-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 2px 0;
+}
+
+.task-group-title:first-child {
+  margin-top: 0;
+}
+
+.task-group-name {
+  font-weight: 650;
+  font-size: 14px;
+}
+
+.task-group-count {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .task-card {
   display: block;
   width: 100%;

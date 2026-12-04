@@ -319,6 +319,125 @@ export async function readChatTurns(wsUrl: string): Promise<ChatTurn[]> {
   });
 }
 
+/** Trae 侧边栏中的一条任务。 */
+export interface SidebarTask {
+  sessionId: string;
+  title: string;
+  statusText: string;
+  timeText: string;
+  selected: boolean;
+}
+
+const TASK_LIST_SCRIPT = `(() => {
+  const out = [];
+  for (const el of Array.from(document.querySelectorAll('[data-session-id]'))) {
+    const titleEl = el.querySelector('[class*="task-title"]');
+    if (!titleEl) continue;
+    const sessionId = el.getAttribute('data-session-id');
+    if (!sessionId) continue;
+    const statusEl = el.querySelector('[class*="task-type-wrap__status"]');
+    const timeEl = el.querySelector('[class*="task-type-wrap__time"]');
+    out.push({
+      sessionId: sessionId,
+      title: (titleEl.innerText || '').trim(),
+      statusText: statusEl ? (statusEl.innerText || '').trim() : '',
+      timeText: timeEl ? (timeEl.innerText || '').trim() : '',
+      selected: /selected/.test(String(el.className || '')),
+    });
+  }
+  return out;
+})()`;
+
+/** 通过 CDP 读取指定窗口侧边栏中的任务列表。 */
+export async function readSidebarTasks(wsUrl: string): Promise<SidebarTask[]> {
+  const value = await evaluateOnPage(wsUrl, TASK_LIST_SCRIPT, 5000);
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is Record<string, unknown> => {
+      return typeof item === 'object' && item !== null;
+    })
+    .filter(
+      (item) =>
+        typeof item.sessionId === 'string' &&
+        typeof item.title === 'string',
+    )
+    .map((item) => ({
+      sessionId: String(item.sessionId),
+      title: String(item.title),
+      statusText:
+        typeof item.statusText === 'string' ? item.statusText : '',
+      timeText: typeof item.timeText === 'string' ? item.timeText : '',
+      selected: item.selected === true,
+    }));
+}
+
+async function evaluateOnPage(
+  wsUrl: string,
+  expression: string,
+  timeoutMs: number,
+): Promise<unknown> {
+  const WebSocketCtor = (globalThis as Record<string, unknown>).WebSocket as
+    | (new (url: string) => unknown)
+    | undefined;
+  if (!WebSocketCtor) throw new Error('当前 Node 不支持 WebSocket');
+
+  const socket = new WebSocketCtor(wsUrl) as {
+    addEventListener: (type: string, listener: (event: { data?: unknown }) => void) => void;
+    send: (data: string) => void;
+    close: () => void;
+  };
+
+  return await new Promise<unknown>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try {
+        socket.close();
+      } catch {
+        // 忽略关闭异常
+      }
+      reject(new Error('CDP 读取超时'));
+    }, timeoutMs);
+    timer.unref?.();
+
+    socket.addEventListener('open', () => {
+      socket.send(
+        JSON.stringify({
+          id: 1,
+          method: 'Runtime.evaluate',
+          params: { expression, returnByValue: true },
+        }),
+      );
+    });
+    socket.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new Error('CDP WebSocket 连接失败'));
+    });
+    socket.addEventListener('message', (event) => {
+      let message: {
+        id?: number;
+        result?: { result?: { value?: unknown } };
+        error?: unknown;
+      };
+      try {
+        message = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (message.id !== 1) return;
+      clearTimeout(timer);
+      try {
+        socket.close();
+      } catch {
+        // 忽略关闭异常
+      }
+      if (message.error) {
+        reject(new Error(JSON.stringify(message.error)));
+        return;
+      }
+      resolve(message.result?.result?.value);
+    });
+  });
+}
+
 /** 依据项目路径匹配对应的 Trae 窗口页面。 */
 export function matchPage(
   targets: PageTarget[],
