@@ -317,7 +317,10 @@ export class DesktopExtensionAdapter implements AgentAdapter {
   private pollTimer: NodeJS.Timeout | null = null;
   private pollBusy = false;
   /** 每个任务最近一次下发的提示词与它在 UI 中的答复占位键 */
-  private prompts = new Map<string, { text: string; replaceKey: string }>();
+  private prompts = new Map<
+    string,
+    { text: string; replaceKey: string; at: number }
+  >();
   private promptSeq = 0;
   private readonly syncSignatures = new Map<string, string>();
 
@@ -410,7 +413,7 @@ export class DesktopExtensionAdapter implements AgentAdapter {
 
     this.promptSeq += 1;
     const replaceKey = `assistant:${summary.id}:${this.promptSeq}`;
-    this.prompts.set(summary.id, { text: prompt, replaceKey });
+    this.prompts.set(summary.id, { text: prompt, replaceKey, at: now });
 
     this.emit(summary.id, { type: 'status', ts: now, status: 'idle' });
     this.emit(summary.id, {
@@ -449,9 +452,15 @@ export class DesktopExtensionAdapter implements AgentAdapter {
       task.sessionId = injected.sessionId;
     }
     task.lastText = INJECTED_TEXT;
+    // 历史任务可能已是完成/失败等终态，重新发送后要回到进行中，轮询才会继续同步答复
+    if (TERMINAL_STATUSES.has(task.status)) {
+      task.status = 'idle';
+      this.emit(taskId, { type: 'status', ts: now, status: 'idle' });
+    }
     this.promptSeq += 1;
     const replaceKey = `assistant:${taskId}:${this.promptSeq}`;
-    this.prompts.set(taskId, { text, replaceKey });
+    this.prompts.set(taskId, { text, replaceKey, at: now });
+    this.syncSignatures.delete(taskId);
     this.emit(taskId, { type: 'message', ts: now, role: 'user', text });
     this.emit(taskId, {
       type: 'message',
@@ -503,9 +512,9 @@ export class DesktopExtensionAdapter implements AgentAdapter {
 
     const active = [...this.tasks.values()].filter(
       (task) =>
-        typeof task.sessionId === 'string' &&
-        task.sessionId.length > 0 &&
-        !TERMINAL_STATUSES.has(task.status),
+        !TERMINAL_STATUSES.has(task.status) &&
+        ((typeof task.sessionId === 'string' && task.sessionId.length > 0) ||
+          this.prompts.has(task.id)),
     );
     if (active.length === 0) return;
 
@@ -550,7 +559,8 @@ export class DesktopExtensionAdapter implements AgentAdapter {
     const prompt = this.prompts.get(task.id);
     const projectPath = task.projectPath ?? '';
     if (!prompt || !projectPath) return;
-    if (Date.now() - task.startedAt > CHAT_SYNC_WINDOW_MS) return;
+    // 以最近一次发送时间为基准，历史任务续聊时不会被创建时间截断
+    if (Date.now() - prompt.at > CHAT_SYNC_WINDOW_MS) return;
 
     let turns: ChatTurn[];
     try {

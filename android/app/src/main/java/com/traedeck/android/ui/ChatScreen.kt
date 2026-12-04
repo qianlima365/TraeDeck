@@ -204,7 +204,7 @@ fun ChatScreen(
                         onValueChange = { input = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 60.dp),
+                            .heightIn(min = 120.dp),
                         placeholder = {
                             Text(if (state.isDraft) "输入任务内容…" else "继续对话…")
                         },

@@ -96,7 +96,7 @@ struct ChatView: View {
                 .lineLimit(1...6)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 12)
-                .frame(minHeight: 48)
+                .frame(minHeight: 96)
                 .background(Color(.secondarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 16))
                 .disabled(!inputEnabled)

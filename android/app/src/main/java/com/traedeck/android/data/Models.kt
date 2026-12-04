@@ -1,14 +1,45 @@
 package com.traedeck.android.data
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlin.math.roundToLong
 
 val AppJson = Json {
     ignoreUnknownKeys = true
     classDiscriminator = "type"
     encodeDefaults = true
+}
+
+/**
+ * 兼容带小数的数值时间戳。
+ * 部分文件系统返回的 mtimeMs 是浮点数（如 1795687142279.8376），
+ * 严格按 Long 解析会抛出 JSON 解析异常。
+ */
+object LenientLongSerializer : KSerializer<Long> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("LenientLong", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): Long {
+        if (decoder !is JsonDecoder) return decoder.decodeLong()
+        val primitive = decoder.decodeJsonElement().jsonPrimitive
+        return primitive.longOrNull ?: primitive.doubleOrNull?.roundToLong() ?: 0L
+    }
+
+    override fun serialize(encoder: Encoder, value: Long) {
+        encoder.encodeLong(value)
+    }
 }
 
 @Serializable
@@ -57,6 +88,7 @@ data class ProjectInfo(
     val name: String,
     val isGit: Boolean = false,
     val branch: String? = null,
+    @Serializable(with = LenientLongSerializer::class)
     val updatedAt: Long = 0,
 )
 
@@ -70,7 +102,9 @@ data class TaskSummary(
     val projectPath: String? = null,
     val sessionId: String? = null,
     val taskId: String? = null,
+    @Serializable(with = LenientLongSerializer::class)
     val startedAt: Long,
+    @Serializable(with = LenientLongSerializer::class)
     val updatedAt: Long,
     val lastText: String? = null,
     val error: String? = null,
@@ -96,6 +130,7 @@ sealed interface TaskEvent {
     @Serializable
     @SerialName("message")
     data class Message(
+        @Serializable(with = LenientLongSerializer::class)
         val ts: Long,
         val role: String,
         val text: String,
@@ -110,11 +145,12 @@ sealed interface TaskEvent {
 
     @Serializable
     @SerialName("thought")
-    data class Thought(val ts: Long, val text: String) : TaskEvent
+    data class Thought(@Serializable(with = LenientLongSerializer::class) val ts: Long, val text: String) : TaskEvent
 
     @Serializable
     @SerialName("tool_call")
     data class ToolCall(
+        @Serializable(with = LenientLongSerializer::class)
         val ts: Long,
         val id: String,
         val name: String,
@@ -126,15 +162,16 @@ sealed interface TaskEvent {
 
     @Serializable
     @SerialName("plan")
-    data class Plan(val ts: Long, val items: List<PlanItem>) : TaskEvent
+    data class Plan(@Serializable(with = LenientLongSerializer::class) val ts: Long, val items: List<PlanItem>) : TaskEvent
 
     @Serializable
     @SerialName("status")
-    data class Status(val ts: Long, val status: String) : TaskEvent
+    data class Status(@Serializable(with = LenientLongSerializer::class) val ts: Long, val status: String) : TaskEvent
 
     @Serializable
     @SerialName("usage")
     data class Usage(
+        @Serializable(with = LenientLongSerializer::class)
         val ts: Long,
         val inputTokens: Long? = null,
         val outputTokens: Long? = null,
@@ -144,6 +181,7 @@ sealed interface TaskEvent {
     @Serializable
     @SerialName("permission")
     data class Permission(
+        @Serializable(with = LenientLongSerializer::class)
         val ts: Long,
         val requestId: String,
         val kind: String,
@@ -153,7 +191,7 @@ sealed interface TaskEvent {
 
     @Serializable
     @SerialName("error")
-    data class Error(val ts: Long, val message: String) : TaskEvent
+    data class Error(@Serializable(with = LenientLongSerializer::class) val ts: Long, val message: String) : TaskEvent
 }
 
 @Serializable
