@@ -20,7 +20,7 @@ interface PageTarget {
 const EXTRACT_SCRIPT = `(() => {
   const SKIP = new Set(['BUTTON','SCRIPT','STYLE','SVG','TEXTAREA','INPUT','SELECT','NOSCRIPT','CANVAS']);
   const BLOCK = new Set(['DIV','SECTION','ARTICLE','MAIN','HEADER','FOOTER','FORM','FIELDSET']);
-  const CHROME = /(^|[-_\\s])(actions?|toolbar|footer|usage|tokens?|consume|consume-tokens|feedback|suggestions?|operate|operators|menu|share|retry|like|dislike)([-_\\s]|$)/i;
+  const CHROME = /(^|[-_\\s])(actions?|toolbar|footer|usage|tokens?|consume|consume-tokens|feedback|suggestions?|operate|operators|menu|share|retry|like|dislike|progress|percent|chip)([-_\\s]|$)/i;
   const CONTENT = /(markdown|rich-text|message-content|chat-content|agent-message|answer-content)/i;
   const tick = String.fromCharCode(96);
 
@@ -54,6 +54,7 @@ const EXTRACT_SCRIPT = `(() => {
       const tag = child.tagName;
       if (SKIP.has(tag)) continue;
       if (child.getAttribute && child.getAttribute('aria-hidden') === 'true') continue;
+      if (child.getAttribute && child.getAttribute('role') === 'button') continue;
       if (tag === 'BR') { out += '\\n'; continue; }
       if (tag === 'CODE') { out += tick + (child.textContent || '') + tick; continue; }
       if (tag === 'STRONG' || tag === 'B') { out += '**' + inline(child).trim() + '**'; continue; }
@@ -112,6 +113,8 @@ const EXTRACT_SCRIPT = `(() => {
       if (SKIP.has(tag)) continue;
       if (isChrome(child)) continue;
       if (child.getAttribute && child.getAttribute('aria-hidden') === 'true') continue;
+      if (child.getAttribute && child.getAttribute('role') === 'button') continue;
+      if (/^\\d{1,3}%$/.test((child.innerText || '').trim())) continue;
 
       if (/^H[1-6]$/.test(tag)) {
         out += '\\n\\n' + '#'.repeat(Number(tag.charAt(1))) + ' ' + inline(child).trim() + '\\n\\n';
@@ -163,6 +166,8 @@ const EXTRACT_SCRIPT = `(() => {
     if (!node) return '';
     const markdown = blocks(node)
       .replace(/[ \\t]+\\n/g, '\\n')
+      .replace(/\\n{3,}/g, '\\n\\n')
+      .replace(/^\\s*\\d{1,3}%\\s*$/gm, '')
       .replace(/\\n{3,}/g, '\\n\\n')
       .trim();
     return markdown || (node.innerText || '').trim();

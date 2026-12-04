@@ -1,6 +1,5 @@
 package com.traedeck.android.ui
 
-import android.graphics.Color
 import android.net.Uri
 import android.widget.TextView
 import androidx.activity.compose.BackHandler
@@ -13,12 +12,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -43,7 +47,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -59,6 +64,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -71,7 +77,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.traedeck.android.data.AdapterInfo
 import com.traedeck.android.data.ProjectInfo
 import com.traedeck.android.data.TaskEvent
+import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
+import io.noties.markwon.core.MarkwonTheme
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 
@@ -149,7 +157,9 @@ fun ChatScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .imePadding()
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
+                        )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     val terminal = task?.isTerminal() == true
@@ -188,15 +198,25 @@ fun ChatScreen(
                         }
                     }
 
-                    OutlinedTextField(
+                    TextField(
                         value = input,
                         onValueChange = { input = it },
                         modifier = Modifier.fillMaxWidth(),
                         placeholder = {
                             Text(if (state.isDraft) "输入任务内容…" else "继续对话…")
                         },
-                        maxLines = 5,
+                        minLines = 1,
+                        maxLines = 6,
                         enabled = inputEnabled,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                        ),
                     )
 
                     Row(
@@ -382,18 +402,35 @@ private fun MessageBubble(message: TaskEvent.Message, onSuggestion: (String) -> 
 @Composable
 private fun MarkdownText(markdown: String) {
     val context = LocalContext.current
-    val markwon = remember(context) {
+    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    val codeBackground = MaterialTheme.colorScheme.surfaceVariant.toArgb()
+    val linkColor = MaterialTheme.colorScheme.primary.toArgb()
+    val quoteColor = MaterialTheme.colorScheme.outlineVariant.toArgb()
+    val codeMargin = with(context.resources.displayMetrics) { (8 * density).toInt() }
+    val markwon = remember(context, codeBackground, linkColor, quoteColor) {
         Markwon.builder(context)
             .usePlugin(TablePlugin.create(context))
             .usePlugin(StrikethroughPlugin.create())
+            .usePlugin(object : AbstractMarkwonPlugin() {
+                override fun configureTheme(builder: MarkwonTheme.Builder) {
+                    builder
+                        .linkColor(linkColor)
+                        .isLinkUnderlined(false)
+                        .blockQuoteColor(quoteColor)
+                        .thematicBreakColor(quoteColor)
+                        .codeBackgroundColor(codeBackground)
+                        .codeBlockBackgroundColor(codeBackground)
+                        .codeBlockMargin(codeMargin)
+                }
+            })
             .build()
     }
-    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     AndroidView(
+        modifier = Modifier.fillMaxWidth(),
         factory = { TextView(context).apply {
             textSize = 15f
             setTextColor(textColor)
-            setLineSpacing(0f, 1.15f)
+            setLineSpacing(0f, 1.2f)
             setTextIsSelectable(true)
         } },
         update = { textView ->

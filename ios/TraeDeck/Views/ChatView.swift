@@ -93,8 +93,11 @@ struct ChatView: View {
                     text: $input,
                     axis: .vertical
                 )
-                .lineLimit(1...5)
-                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...6)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color(.secondarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
                 .disabled(!inputEnabled)
 
                 HStack(spacing: 6) {
@@ -328,10 +331,10 @@ private struct MessageBubble: View {
                     }
                 }
             }
-            .padding(10)
+            .padding(12)
             .background(isUser ? Color.accentColor : Color(.secondarySystemBackground))
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            if !isUser { Spacer(minLength: 48) }
+            if !isUser { Spacer(minLength: 28) }
         }
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
     }
@@ -341,16 +344,245 @@ private struct MarkdownText: View {
     let markdown: String
 
     var body: some View {
-        Text(attributed)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        let blocks = Self.parse(markdown)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocks.indices, id: \.self) { index in
+                blockView(blocks[index])
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var attributed: AttributedString {
-        if let value = try? AttributedString(markdown: markdown) {
-            return value
+    private enum Block {
+        case paragraph(String)
+        case heading(Int, String)
+        case bullet(Int, String)
+        case numbered(String, String)
+        case quote(String)
+        case code(String)
+        case table([[String]])
+        case divider
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: Block) -> some View {
+        switch block {
+        case .paragraph(let text):
+            Text(inline(text))
+                .fixedSize(horizontal: false, vertical: true)
+        case .heading(let level, let text):
+            Text(inline(text))
+                .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
+                .padding(.top, 2)
+        case .bullet(let level, let text):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("•")
+                    .foregroundStyle(.secondary)
+                Text(inline(text))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.leading, CGFloat(level) * 14)
+        case .numbered(let marker, let text):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(marker).")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Text(inline(text))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .quote(let text):
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.secondary.opacity(0.35))
+                    .frame(width: 3)
+                Text(inline(text))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .code(let code):
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(.footnote, design: .monospaced))
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(Color(.tertiarySystemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        case .table(let rows):
+            VStack(spacing: 0) {
+                ForEach(rows.indices, id: \.self) { rowIndex in
+                    let row = rows[rowIndex]
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(row.indices, id: \.self) { cellIndex in
+                            Text(inline(row[cellIndex]))
+                                .font(rowIndex == 0 ? .caption.bold() : .caption)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 5)
+                        }
+                    }
+                    .background(rowIndex == 0 ? Color(.tertiarySystemBackground) : Color.clear)
+                    if rowIndex < rows.count - 1 {
+                        Divider()
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+            )
+        case .divider:
+            Divider()
         }
-        return AttributedString(markdown)
+    }
+
+    private func inline(_ text: String) -> AttributedString {
+        guard var value = try? AttributedString(
+            markdown: text,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) else {
+            return AttributedString(text)
+        }
+
+        let codeRanges = value.runs.compactMap { run -> Range<AttributedString.Index>? in
+            guard let intent = run.inlinePresentationIntent, intent.contains(.code) else { return nil }
+            return run.range
+        }
+        for range in codeRanges {
+            value[range].font = .system(.body, design: .monospaced)
+        }
+        return value
+    }
+
+    private static func parse(_ markdown: String) -> [Block] {
+        var blocks: [Block] = []
+        var paragraph: [String] = []
+        var codeLines: [String] = []
+        var tableRows: [[String]] = []
+        var inCode = false
+
+        func flushParagraph() {
+            let text = paragraph.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { blocks.append(.paragraph(text)) }
+            paragraph.removeAll()
+        }
+
+        func flushTable() {
+            if !tableRows.isEmpty {
+                blocks.append(.table(tableRows))
+                tableRows.removeAll()
+            }
+        }
+
+        let lines = markdown
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.hasPrefix("```") {
+                if inCode {
+                    blocks.append(.code(codeLines.joined(separator: "\n")))
+                    codeLines.removeAll()
+                    inCode = false
+                } else {
+                    flushParagraph()
+                    flushTable()
+                    inCode = true
+                }
+                continue
+            }
+
+            if inCode {
+                codeLines.append(rawLine)
+                continue
+            }
+
+            if trimmed.isEmpty {
+                flushParagraph()
+                flushTable()
+                continue
+            }
+
+            if trimmed.hasPrefix("|") && trimmed.hasSuffix("|") && trimmed.count > 2 {
+                flushParagraph()
+                let cells = trimmed
+                    .dropFirst()
+                    .dropLast()
+                    .split(separator: "|", omittingEmptySubsequences: false)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                let isDivider = cells.allSatisfy { cell in
+                    cell.range(of: "^:?-{2,}:?$", options: .regularExpression) != nil
+                }
+                if !isDivider {
+                    tableRows.append(cells)
+                }
+                continue
+            } else {
+                flushTable()
+            }
+
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                flushParagraph()
+                blocks.append(.divider)
+                continue
+            }
+
+            let hashes = trimmed.prefix(while: { $0 == "#" }).count
+            if hashes > 0, hashes <= 6,
+               trimmed.dropFirst(hashes).hasPrefix(" ") {
+                flushParagraph()
+                blocks.append(.heading(hashes, String(trimmed.dropFirst(hashes + 1))))
+                continue
+            }
+
+            if trimmed.hasPrefix(">") {
+                flushParagraph()
+                let text = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+                blocks.append(.quote(text))
+                continue
+            }
+
+            let indent = rawLine.prefix(while: { $0 == " " || $0 == "\t" }).count / 2
+            if let bulletText = listItemText(trimmed) {
+                flushParagraph()
+                blocks.append(.bullet(indent, bulletText))
+                continue
+            }
+
+            if let numbered = numberedItem(trimmed) {
+                flushParagraph()
+                blocks.append(.numbered(numbered.0, numbered.1))
+                continue
+            }
+
+            paragraph.append(trimmed)
+        }
+
+        if inCode, !codeLines.isEmpty {
+            blocks.append(.code(codeLines.joined(separator: "\n")))
+        }
+        flushParagraph()
+        flushTable()
+        return blocks
+    }
+
+    private static func listItemText(_ text: String) -> String? {
+        for prefix in ["- ", "* ", "+ ", "• "] where text.hasPrefix(prefix) {
+            return String(text.dropFirst(prefix.count))
+        }
+        return nil
+    }
+
+    private static func numberedItem(_ text: String) -> (String, String)? {
+        guard let range = text.range(of: "^\\d+[.)]\\s+", options: .regularExpression) else {
+            return nil
+        }
+        let marker = text[range].trimmingCharacters(in: CharacterSet(charactersIn: ".) "))
+        return (marker, String(text[range.upperBound...]))
     }
 }
 
