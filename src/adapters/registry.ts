@@ -23,7 +23,10 @@ export class AdapterRegistry {
   private readonly listeners = new Set<EventListener>();
   private readonly unsubscribers = new Map<string, () => void>();
 
-  constructor(config: Config) {
+  constructor(
+    config: Config,
+    private readonly findTask?: (taskId: string) => TaskSummary | undefined,
+  ) {
     this.add(
       new AcpAdapter({
         traecliPath: config.traecliPath,
@@ -39,10 +42,10 @@ export class AdapterRegistry {
     );
     this.add(new DesktopReadAdapter({ cacheDir: config.desktopCacheDir }));
     if (config.experimental.desktopExtension) {
-      this.add(createDesktopExtensionAdapter(config));
+      this.add(createDesktopExtensionAdapter(config, this.findTask));
     }
     if (config.experimental.desktopCdp) {
-      this.add(createDesktopCdpAdapter(config));
+      this.add(createDesktopCdpAdapter(config, this.findTask));
     }
   }
 

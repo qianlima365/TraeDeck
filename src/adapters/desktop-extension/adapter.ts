@@ -11,20 +11,85 @@ import type {
   CreateTaskInput,
   TaskEvent,
   TaskFilter,
+  TaskStatus,
   TaskSummary,
 } from '../../types.js';
 import type { AgentAdapter } from '../types.js';
+import {
+  listPageTargets,
+  logChatReadError,
+  matchPage,
+  readChatTurns,
+  type ChatTurn,
+} from './chat-dom.js';
 
 const DEFAULT_BRIDGE_FILE = '~/.traedeck/extension.json';
 const HEALTH_TIMEOUT_MS = 1500;
 const INJECT_TIMEOUT_MS = 10000;
+const BRIDGE_TTL_MS = 3000;
+const OPEN_FOLDER_REQUEST_MS = 5000;
+const OPEN_FOLDER_TIMEOUT_MS = 20000;
+const OPEN_FOLDER_POLL_MS = 700;
+const STATUS_POLL_MS = 3000;
+/** Trae 调试端口，用于读取聊天面板正文 */
+const CDP_PORT = Number(process.env.TRAEDECK_CDP_PORT || 9222);
+const CHAT_SYNC_WINDOW_MS = 30 * 60 * 1000;
+
+/** 去掉答复区域首尾的界面文案。 */
+function cleanAssistant(raw: string): string {
+  const lines = raw.split('\n');
+  let start = 0;
+  while (start < lines.length) {
+    const line = (lines[start] ?? '').trim();
+    if (line === '' || line === 'TRAE') {
+      start += 1;
+      continue;
+    }
+    break;
+  }
+  let end = lines.length;
+  while (end > start) {
+    const line = (lines[end - 1] ?? '').trim();
+    const noise =
+      /^(不再显示|想到就说|收起|展开|消耗|复制|分享|重试|赞|踩|更多|引用)/.test(line) ||
+      /^\d{1,3}%$/.test(line) ||
+      /^[♢♦◇♥]?\s*[\d.]+\s*[kKmM]?$/.test(line);
+    if (line === '' || noise) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(start, end).join('\n').trim();
+}
+
+/** 把 Markdown 答复压成任务列表用的纯文本摘要。 */
+function toPreviewText(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#>*`_~|]/g, '')
+    .replace(/^\s*[-•]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 const MISSING_BRIDGE_REASON = '未安装或未启动 TraeDeck Desktop Bridge 扩展';
+const NO_WINDOW_REASON = 'Trae 中没有可用窗口，请确认 Trae 已启动且扩展已加载';
 const UNSUPPORTED_REASON = '桌面扩展注入适配器不支持该操作，请在桌面端处理';
-const INJECTED_TEXT = '已注入桌面，结果请在桌面只读任务中查看';
+const INJECTED_TEXT = '已发送到桌面 Trae';
 
 interface BridgeInfo {
   port: number;
   secret: string;
+  pid?: number;
+  file: string;
+  workspaces: string[];
+}
+
+interface InjectionResult {
+  sessionId?: string;
+  method?: string;
 }
 
 interface HttpResponse {
@@ -43,6 +108,8 @@ interface RequestOptions {
 
 export interface DesktopExtensionAdapterOptions {
   bridgeFile?: string;
+  /** 从持久化存储回填历史任务，支持重启后继续对话。 */
+  findTask?: (taskId: string) => TaskSummary | undefined;
 }
 
 function expandHome(input: string): string {
@@ -60,7 +127,13 @@ function errorText(error: unknown): string {
   return String(error);
 }
 
-function readBridgeInfo(file: string): BridgeInfo | undefined {
+interface BridgeFileEntry {
+  port: number;
+  secret: string;
+  pid?: number;
+}
+
+function parseBridgeFile(file: string): BridgeFileEntry | undefined {
   let text: string;
   try {
     text = fs.readFileSync(file, 'utf8');
@@ -91,7 +164,70 @@ function readBridgeInfo(file: string): BridgeInfo | undefined {
     return undefined;
   }
 
-  return { port, secret: secret.trim() };
+  const entry: BridgeFileEntry = { port, secret: secret.trim() };
+  if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid)) {
+    entry.pid = parsed.pid;
+  }
+  return entry;
+}
+
+function isPidAlive(pid: number | undefined): boolean {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code === 'EPERM';
+  }
+}
+
+function isSameOrInside(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return (
+    relative === '' ||
+    (!path.isAbsolute(relative) &&
+      relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`))
+  );
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+const TERMINAL_STATUSES: ReadonlySet<TaskStatus> = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+]);
+
+/** 把 Trae 会话运行状态映射为 TraeDeck 任务状态。 */
+function mapSessionStatus(raw: unknown): TaskStatus | undefined {
+  if (typeof raw !== 'string') return undefined;
+  switch (raw) {
+    case 'Working':
+    case 'Generating':
+    case 'Streaming':
+      return 'running';
+    case 'WaitingInput':
+      return 'idle';
+    case 'Finished':
+      return 'completed';
+    case 'Failed':
+      return 'failed';
+    case 'Stopped':
+    case 'Cancelled':
+      return 'cancelled';
+    default:
+      return undefined;
+  }
 }
 
 function requestJson(options: RequestOptions): Promise<HttpResponse> {
@@ -165,81 +301,47 @@ export class DesktopExtensionAdapter implements AgentAdapter {
   readonly id = 'desktop-extension';
 
   private readonly bridgeFile: string;
+  private readonly bridgesDir: string;
+  private readonly findTask?: (taskId: string) => TaskSummary | undefined;
   private readonly tasks = new Map<string, TaskSummary>();
   private readonly listeners = new Set<
     (taskId: string, event: TaskEvent) => void
   >();
 
-  private bridge?: BridgeInfo;
+  private bridges: BridgeInfo[] = [];
+  private bridgesAt = 0;
   private available = false;
   private version?: string;
   private reason = '尚未初始化';
   private initialized = false;
+  private pollTimer: NodeJS.Timeout | null = null;
+  private pollBusy = false;
+  /** 每个任务最近一次下发的提示词与它在 UI 中的答复占位键 */
+  private prompts = new Map<string, { text: string; replaceKey: string }>();
+  private promptSeq = 0;
+  private readonly syncSignatures = new Map<string, string>();
 
   constructor(options: DesktopExtensionAdapterOptions = {}) {
     this.bridgeFile = path.resolve(
       expandHome(options.bridgeFile ?? DEFAULT_BRIDGE_FILE),
     );
+    this.bridgesDir = path.join(path.dirname(this.bridgeFile), 'bridges');
+    this.findTask = options.findTask;
   }
 
   async init(): Promise<void> {
     if (this.initialized) return;
     this.initialized = true;
-
-    const bridge = readBridgeInfo(this.bridgeFile);
-    if (!bridge) {
-      this.available = false;
-      this.reason = MISSING_BRIDGE_REASON;
-      logger.info('桌面扩展适配器不可用：未找到扩展状态文件', {
-        file: this.bridgeFile,
-      });
-      return;
-    }
-
-    try {
-      const response = await requestJson({
-        port: bridge.port,
-        secret: bridge.secret,
-        method: 'GET',
-        path: '/health',
-      });
-
-      if (
-        response.status === 200 &&
-        isRecord(response.body) &&
-        response.body.ok === true
-      ) {
-        this.bridge = bridge;
-        this.available = true;
-        this.reason = '';
-        this.version =
-          typeof response.body.version === 'string'
-            ? response.body.version
-            : undefined;
-        logger.info('桌面扩展适配器可用', {
-          port: bridge.port,
-          version: this.version,
-        });
-        return;
-      }
-
-      this.available = false;
-      this.reason = `扩展端点健康检查失败：${describeResponse(response)}`;
-      logger.warn('桌面扩展适配器健康检查未通过', {
-        port: bridge.port,
-        status: response.status,
-      });
-    } catch (error) {
-      this.available = false;
-      this.reason = `无法连接 TraeDeck 桌面扩展端点：${errorText(error)}`;
-      logger.warn('桌面扩展适配器不可用', {
-        port: bridge.port,
-        error: errorText(error),
-      });
-    }
+    await this.refreshBridges(true);
+    this.startStatusPolling();
+    logger.info('桌面扩展适配器初始化完成', {
+      bridges: this.bridges.length,
+      workspaces: this.bridges.map((bridge) => bridge.workspaces.length),
+    });
   }
 
   async info(): Promise<AdapterInfo> {
+    await this.refreshBridges(false).catch(() => this.bridges);
     return {
       id: 'desktop-extension',
       name: '桌面 Trae（扩展注入，实验）',
@@ -273,20 +375,23 @@ export class DesktopExtensionAdapter implements AgentAdapter {
   }
 
   async createTask(input: CreateTaskInput): Promise<TaskSummary> {
-    this.ensureAvailable();
-
     const prompt = input.prompt ?? '';
     if (prompt.trim().length === 0) {
       throw new Error('prompt 不能为空');
     }
 
-    await this.inject(prompt);
+    const projectPath = input.projectPath;
+    const bridge = await this.ensureBridge(projectPath);
+    const injected = await this.inject(bridge, prompt, true, projectPath);
 
     const now = Date.now();
     const title =
       input.title?.trim() ||
       prompt.trim().split(/\r?\n/)[0]?.slice(0, 40).trim() ||
       '桌面注入任务';
+    const lastText = injected.sessionId
+      ? `已发送到桌面 Trae（会话 ${injected.sessionId.slice(0, 8)}…）`
+      : INJECTED_TEXT;
 
     const summary: TaskSummary = {
       id: `desktop-ext:${randomUUID()}`,
@@ -294,42 +399,66 @@ export class DesktopExtensionAdapter implements AgentAdapter {
       source: 'desktop',
       backend: 'desktop-extension',
       status: 'idle',
-      projectPath: input.projectPath,
+      projectPath,
+      sessionId: injected.sessionId,
       startedAt: now,
       updatedAt: now,
-      lastText: INJECTED_TEXT,
+      lastText,
       experimental: true,
     };
     this.tasks.set(summary.id, summary);
+
+    this.promptSeq += 1;
+    const replaceKey = `assistant:${summary.id}:${this.promptSeq}`;
+    this.prompts.set(summary.id, { text: prompt, replaceKey });
 
     this.emit(summary.id, { type: 'status', ts: now, status: 'idle' });
     this.emit(summary.id, {
       type: 'message',
       ts: now,
+      role: 'user',
+      text: prompt,
+    });
+    this.emit(summary.id, {
+      type: 'message',
+      ts: now,
       role: 'assistant',
-      text: INJECTED_TEXT,
+      text: lastText,
+      replaceKey,
     });
 
     return { ...summary };
   }
 
   async send(taskId: string, text: string): Promise<void> {
-    this.ensureAvailable();
-
-    const task = this.tasks.get(taskId);
-    if (!task) throw new Error(`未知任务：${taskId}`);
+    const known = this.tasks.get(taskId) ?? this.findTask?.(taskId);
+    if (!known || known.backend !== 'desktop-extension') {
+      throw new Error(`未知任务：${taskId}`);
+    }
+    const task: TaskSummary = this.tasks.get(taskId) ?? { ...known };
+    this.tasks.set(taskId, task);
     if (text.trim().length === 0) throw new Error('消息不能为空');
 
-    await this.inject(text);
+    const projectPath = task.projectPath ?? '';
+    const bridge = await this.ensureBridge(projectPath);
+    const injected = await this.inject(bridge, text, false, projectPath);
 
     const now = Date.now();
     task.updatedAt = now;
+    if (!task.sessionId && injected.sessionId) {
+      task.sessionId = injected.sessionId;
+    }
     task.lastText = INJECTED_TEXT;
+    this.promptSeq += 1;
+    const replaceKey = `assistant:${taskId}:${this.promptSeq}`;
+    this.prompts.set(taskId, { text, replaceKey });
+    this.emit(taskId, { type: 'message', ts: now, role: 'user', text });
     this.emit(taskId, {
       type: 'message',
       ts: now,
       role: 'assistant',
       text: INJECTED_TEXT,
+      replaceKey,
     });
   }
 
@@ -353,19 +482,283 @@ export class DesktopExtensionAdapter implements AgentAdapter {
   }
 
   async dispose(): Promise<void> {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
     this.listeners.clear();
   }
 
-  private ensureAvailable(): BridgeInfo {
-    if (!this.available || !this.bridge) {
-      throw new Error(this.reason || MISSING_BRIDGE_REASON);
-    }
-    return this.bridge;
+  private startStatusPolling(): void {
+    if (this.pollTimer) return;
+    this.pollTimer = setInterval(() => {
+      void this.pollStatuses();
+    }, STATUS_POLL_MS);
+    this.pollTimer.unref?.();
   }
 
-  private async inject(prompt: string): Promise<void> {
-    const bridge = this.ensureAvailable();
+  /** 轮询 Trae 会话状态，让手机端能看到运行中 / 已完成等进度。 */
+  private async pollStatuses(): Promise<void> {
+    if (this.pollBusy) return;
 
+    const active = [...this.tasks.values()].filter(
+      (task) =>
+        typeof task.sessionId === 'string' &&
+        task.sessionId.length > 0 &&
+        !TERMINAL_STATUSES.has(task.status),
+    );
+    if (active.length === 0) return;
+
+    this.pollBusy = true;
+    try {
+      const bridges = await this.refreshBridges(false);
+      for (const task of active) {
+        const bridge = this.pickBridge(bridges, task.projectPath ?? '');
+        if (bridge && task.sessionId) {
+          try {
+            const response = await requestJson({
+              port: bridge.port,
+              secret: bridge.secret,
+              method: 'GET',
+              path: `/session-status?sessionId=${encodeURIComponent(task.sessionId)}`,
+              timeoutMs: HEALTH_TIMEOUT_MS,
+            });
+            const next =
+              response.status === 200 && isRecord(response.body)
+                ? mapSessionStatus(response.body.status)
+                : undefined;
+            if (next && next !== task.status) {
+              const now = Date.now();
+              task.status = next;
+              task.updatedAt = now;
+              this.emit(task.id, { type: 'status', ts: now, status: next });
+            }
+          } catch {
+            // 状态读取失败时继续尝试读取聊天正文
+          }
+        }
+
+        await this.syncAssistantText(task);
+      }
+    } finally {
+      this.pollBusy = false;
+    }
+  }
+
+  /** 通过 CDP 读取 Trae 聊天面板，把桌面答复同步到手机端任务。 */
+  private async syncAssistantText(task: TaskSummary): Promise<void> {
+    const prompt = this.prompts.get(task.id);
+    const projectPath = task.projectPath ?? '';
+    if (!prompt || !projectPath) return;
+    if (Date.now() - task.startedAt > CHAT_SYNC_WINDOW_MS) return;
+
+    let turns: ChatTurn[];
+    try {
+      const targets = await listPageTargets(CDP_PORT);
+      const page = matchPage(targets, projectPath);
+      if (!page) return;
+      turns = await readChatTurns(page.wsUrl);
+    } catch (error) {
+      logChatReadError(error);
+      return;
+    }
+
+    const normalize = (value: string): string => value.replace(/\s+/g, ' ').trim();
+    const expected = normalize(prompt.text);
+    let matched: ChatTurn | undefined;
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
+      const userText = normalize(turns[index]?.user ?? '').replace(/\s+\d{1,2}:\d{2}$/, '');
+      if (expected && userText === expected) {
+        matched = turns[index];
+        break;
+      }
+    }
+    if (!matched) return;
+
+    const text = cleanAssistant(matched.assistant);
+    if (!text) return;
+    const signature = [
+      text,
+      matched.cost ?? '',
+      matched.progress ?? '',
+      (matched.suggestions ?? []).join('|'),
+    ].join('\u0000');
+    if (this.syncSignatures.get(task.id) === signature) return;
+    this.syncSignatures.set(task.id, signature);
+
+    const now = Date.now();
+    task.updatedAt = now;
+    task.lastText = toPreviewText(text).slice(0, 500) || text.slice(0, 500);
+    this.emit(task.id, {
+      type: 'message',
+      ts: now,
+      role: 'assistant',
+      text,
+      replaceKey: prompt.replaceKey,
+      ...(matched.cost ? { cost: matched.cost } : {}),
+      ...(matched.progress ? { progress: matched.progress } : {}),
+      ...(matched.suggestions && matched.suggestions.length > 0
+        ? { suggestions: matched.suggestions }
+        : {}),
+    });
+  }
+
+  private readBridgeEntries(): Array<{ port: number; secret: string; pid?: number; file: string }> {    const byPort = new Map<
+      number,
+      { port: number; secret: string; pid?: number; file: string }
+    >();
+
+    const push = (file: string): void => {
+      const parsed = parseBridgeFile(file);
+      if (parsed) byPort.set(parsed.port, { ...parsed, file });
+    };
+
+    push(this.bridgeFile);
+
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(this.bridgesDir);
+    } catch {
+      names = [];
+    }
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      push(path.join(this.bridgesDir, name));
+    }
+
+    return [...byPort.values()];
+  }
+
+  private async refreshBridges(force: boolean): Promise<BridgeInfo[]> {
+    const now = Date.now();
+    if (!force && this.bridgesAt > 0 && now - this.bridgesAt < BRIDGE_TTL_MS) {
+      return this.bridges;
+    }
+
+    const entries = this.readBridgeEntries();
+    const healthy: BridgeInfo[] = [];
+
+    await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          const response = await requestJson({
+            port: entry.port,
+            secret: entry.secret,
+            method: 'GET',
+            path: '/health',
+            timeoutMs: HEALTH_TIMEOUT_MS,
+          });
+          if (
+            response.status === 200 &&
+            isRecord(response.body) &&
+            response.body.ok === true
+          ) {
+            const workspaces = Array.isArray(response.body.workspaces)
+              ? response.body.workspaces.filter(
+                  (item): item is string =>
+                    typeof item === 'string' && item.length > 0,
+                )
+              : [];
+            const pid =
+              typeof response.body.pid === 'number'
+                ? response.body.pid
+                : entry.pid;
+            if (typeof response.body.version === 'string') {
+              this.version = response.body.version;
+            }
+            healthy.push({ ...entry, pid, workspaces });
+            return;
+          }
+          this.dropStaleBridge(entry);
+        } catch {
+          this.dropStaleBridge(entry);
+        }
+      }),
+    );
+
+    healthy.sort((a, b) => (a.pid ?? 0) - (b.pid ?? 0));
+    this.bridges = healthy;
+    this.bridgesAt = now;
+    this.available = healthy.length > 0;
+    this.reason = this.available ? '' : MISSING_BRIDGE_REASON;
+    return healthy;
+  }
+
+  private dropStaleBridge(entry: { pid?: number; file: string }): void {
+    if (isPidAlive(entry.pid)) return;
+    try {
+      fs.unlinkSync(entry.file);
+    } catch {
+      // 文件已被删除或不可写
+    }
+  }
+
+  private pickBridge(
+    bridges: BridgeInfo[],
+    projectPath: string,
+  ): BridgeInfo | undefined {
+    if (bridges.length === 0) return undefined;
+    if (!projectPath) return bridges[0];
+
+    const target = path.resolve(projectPath);
+    const inside = bridges.find((bridge) =>
+      bridge.workspaces.some((workspace) =>
+        isSameOrInside(path.resolve(workspace), target),
+      ),
+    );
+    if (inside) return inside;
+
+    return bridges.find((bridge) =>
+      bridge.workspaces.some((workspace) =>
+        isSameOrInside(target, path.resolve(workspace)),
+      ),
+    );
+  }
+
+  /**
+   * 选择项目所在窗口；若没有窗口打开该项目，则请求 Trae 新开窗口并等待其注册。
+   */
+  private async ensureBridge(projectPath: string): Promise<BridgeInfo> {
+    let bridges = await this.refreshBridges(true);
+    const direct = this.pickBridge(bridges, projectPath);
+    if (direct) return direct;
+
+    if (bridges.length === 0) throw new Error(MISSING_BRIDGE_REASON);
+    if (!projectPath) throw new Error(NO_WINDOW_REASON);
+
+    for (const bridge of bridges) {
+      try {
+        const response = await requestJson({
+          port: bridge.port,
+          secret: bridge.secret,
+          method: 'POST',
+          path: '/open-folder',
+          body: { path: projectPath },
+          timeoutMs: OPEN_FOLDER_REQUEST_MS,
+        });
+        if (response.status >= 200 && response.status < 300) break;
+      } catch {
+        // 继续尝试其他窗口
+      }
+    }
+
+    const deadline = Date.now() + OPEN_FOLDER_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      await delay(OPEN_FOLDER_POLL_MS);
+      bridges = await this.refreshBridges(true);
+      const found = this.pickBridge(bridges, projectPath);
+      if (found) return found;
+    }
+
+    throw new Error(`项目未在 Trae 中打开，自动打开超时：${projectPath}`);
+  }
+
+  private async inject(
+    bridge: BridgeInfo,
+    prompt: string,
+    newSession: boolean,
+    projectPath: string,
+  ): Promise<InjectionResult> {
     let response: HttpResponse;
     try {
       response = await requestJson({
@@ -373,11 +766,15 @@ export class DesktopExtensionAdapter implements AgentAdapter {
         secret: bridge.secret,
         method: 'POST',
         path: '/inject',
-        body: { prompt },
+        body: { prompt, newSession, projectPath },
         timeoutMs: INJECT_TIMEOUT_MS,
       });
     } catch (error) {
       throw new Error(`无法调用桌面扩展注入端点：${errorText(error)}`);
+    }
+
+    if (response.status === 409) {
+      throw new Error(`该项目未在 Trae 中打开：${projectPath}`);
     }
 
     if (response.status < 200 || response.status >= 300) {
@@ -387,6 +784,17 @@ export class DesktopExtensionAdapter implements AgentAdapter {
     if (isRecord(response.body) && response.body.ok === false) {
       throw new Error(`桌面扩展注入失败：${describeResponse(response)}`);
     }
+
+    const body = isRecord(response.body) ? response.body : {};
+    const sessionId =
+      typeof body.sessionId === 'string' && body.sessionId.length > 0
+        ? body.sessionId
+        : undefined;
+    const method =
+      typeof body.method === 'string' && body.method.length > 0
+        ? body.method
+        : undefined;
+    return { sessionId, method };
   }
 
   private emit(taskId: string, event: TaskEvent): void {
@@ -405,6 +813,7 @@ export class DesktopExtensionAdapter implements AgentAdapter {
 
 export function createDesktopExtensionAdapter(
   _config: Config,
+  findTask?: (taskId: string) => TaskSummary | undefined,
 ): DesktopExtensionAdapter {
-  return new DesktopExtensionAdapter();
+  return new DesktopExtensionAdapter({ findTask });
 }

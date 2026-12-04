@@ -25,7 +25,7 @@ export async function startApp(config: Config = loadConfig()): Promise<AppContex
   ensureStateDir();
 
   const store = new SessionStore();
-  const registry = new AdapterRegistry(config);
+  const registry = new AdapterRegistry(config, (taskId) => store.get(taskId));
   await registry.initAll();
 
   const manager = new TaskManager({ config, registry, store });

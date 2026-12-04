@@ -178,6 +178,44 @@ export class TaskManager {
       merged.set(task.id, { ...task });
     }
 
+    // 手机下发的桌面任务与其在桌面只读适配器中的同一会话合并：
+    // 只保留手机任务，但用桌面任务的实时状态与最新文本刷新它，避免进度丢失。
+    const extensionBySession = new Map<string, string>();
+    for (const task of merged.values()) {
+      if (task.backend === 'desktop-extension' && task.sessionId) {
+        extensionBySession.set(task.sessionId, task.id);
+      }
+    }
+    if (extensionBySession.size > 0) {
+      for (const [id, task] of merged) {
+        if (task.backend !== 'desktop-read' || !task.sessionId) continue;
+        const phoneId = extensionBySession.get(task.sessionId);
+        if (!phoneId || phoneId === id) continue;
+
+        merged.delete(id);
+        const phone = merged.get(phoneId);
+        if (!phone) continue;
+
+        let changed = false;
+        if (task.status && task.status !== phone.status) {
+          phone.status = task.status;
+          changed = true;
+        }
+        if (task.lastText && task.lastText !== phone.lastText) {
+          phone.lastText = task.lastText;
+          changed = true;
+        }
+        if (task.updatedAt > phone.updatedAt) {
+          phone.updatedAt = task.updatedAt;
+          changed = true;
+        }
+        if (changed) {
+          this.summaries.set(phoneId, { ...phone });
+          this.store.upsert(phone);
+        }
+      }
+    }
+
     return [...merged.values()].sort((a, b) => {
       const aRunning = a.status === 'running' ? 0 : 1;
       const bRunning = b.status === 'running' ? 0 : 1;
@@ -279,7 +317,9 @@ export class TaskManager {
   }
 
   private handleEvent(taskId: string, event: TaskEvent): void {
-    const current = this.summaries.get(taskId) ?? this.store.get(taskId);
+    // 桌面只读任务若与手机任务属于同一 Trae 会话，事件归并到手机任务上。
+    const targetId = this.resolveAlias(taskId);
+    const current = this.summaries.get(targetId) ?? this.store.get(targetId);
     if (current) {
       const next: TaskSummary = { ...current };
       if (event.type === 'status') {
@@ -291,18 +331,39 @@ export class TaskManager {
         next.error = event.message;
       }
       next.updatedAt = Math.max(next.updatedAt, event.ts);
-      this.summaries.set(taskId, next);
+      this.summaries.set(targetId, next);
       this.store.upsert(next);
     } else {
-      this.scheduleRefresh(taskId);
+      this.scheduleRefresh(targetId);
     }
 
-    this.store.appendEvent(taskId, event);
-    this.emit(taskId, event);
+    this.store.appendEvent(targetId, event);
+    this.emit(targetId, event);
 
     if (event.type === 'status' && TERMINAL_STATUSES.has(event.status)) {
       this.releaseSlot(taskId);
     }
+  }
+
+  /** 把桌面只读任务映射到对应的手机任务 ID。 */
+  private resolveAlias(taskId: string): string {
+    const current = this.summaries.get(taskId) ?? this.store.get(taskId);
+    if (!current || current.backend !== 'desktop-read' || !current.sessionId) {
+      return taskId;
+    }
+    const sessionId = current.sessionId;
+
+    for (const task of this.summaries.values()) {
+      if (task.backend === 'desktop-extension' && task.sessionId === sessionId) {
+        return task.id;
+      }
+    }
+    for (const task of this.store.list()) {
+      if (task.backend === 'desktop-extension' && task.sessionId === sessionId) {
+        return task.id;
+      }
+    }
+    return taskId;
   }
 
   private releaseSlot(taskId: string): void {

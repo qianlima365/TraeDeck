@@ -72,26 +72,6 @@
 
         <button id="newTaskToggle" class="btn primary block" type="button">＋ 新建任务</button>
 
-        <form id="newTaskForm" class="card form hidden">
-          <label>
-            <span class="label-text">项目</span>
-            <select id="projectSelect" required></select>
-          </label>
-          <label>
-            <span class="label-text">任务内容</span>
-            <textarea id="taskPrompt" rows="4" placeholder="描述要让 Trae 做的事…" required></textarea>
-          </label>
-          <label>
-            <span class="label-text">后端</span>
-            <select id="backendSelect"></select>
-          </label>
-          <div id="backendHint" class="hint warn hidden"></div>
-          <div class="form-actions">
-            <button id="createTaskBtn" class="btn primary" type="submit">下发任务</button>
-            <button id="cancelNewTask" class="btn ghost" type="button">取消</button>
-          </div>
-        </form>
-
         <div id="taskList" class="list"></div>
       </section>
 
@@ -111,7 +91,7 @@
 
     <section id="detailPanel" class="detail-panel hidden" aria-hidden="true">
       <div class="detail-top">
-        <button id="detailBack" class="btn ghost small" type="button">‹ 返回</button>
+        <button id="detailBack" class="icon-btn" type="button" aria-label="返回任务列表" title="返回任务列表">‹</button>
         <div class="detail-heading">
           <div id="detailTitle" class="detail-title">任务</div>
           <div id="detailMeta" class="detail-meta"></div>
@@ -122,11 +102,26 @@
       <div id="detailFeed" class="feed"></div>
       <div class="composer">
         <div id="composerHint" class="hint hidden"></div>
-        <textarea id="detailInput" rows="1" placeholder="继续对话…"></textarea>
-        <div class="composer-actions">
-          <button id="detailCancel" class="btn danger small hidden" type="button">中止</button>
-          <button id="detailSend" class="btn primary" type="button">发送</button>
+        <div id="composerAttachments" class="composer-attachments hidden"></div>
+        <div class="composer-box">
+          <textarea id="detailInput" rows="1" placeholder="继续对话…"></textarea>
+          <div class="composer-toolbar">
+            <div class="composer-tools">
+              <button id="attachBtn" class="tool-btn" type="button" aria-label="添加文件" title="添加文件">＋</button>
+              <label class="tool-select">
+                <select id="composerProject" aria-label="项目"></select>
+              </label>
+              <label class="tool-select">
+                <select id="composerBackend" aria-label="后端"></select>
+              </label>
+            </div>
+            <div class="composer-actions">
+              <button id="detailCancel" class="btn danger small hidden" type="button">中止</button>
+              <button id="detailSend" class="btn primary small" type="button">发送</button>
+            </div>
+          </div>
         </div>
+        <input id="attachInput" type="file" multiple hidden>
       </div>
     </section>
 

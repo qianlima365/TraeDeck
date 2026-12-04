@@ -22,6 +22,8 @@ export interface DesktopCdpAdapterOptions {
   cdpPort?: number;
   enabled?: boolean;
   traeExecutable?: string;
+  /** 从持久化存储回填历史任务，支持重启后继续对话。 */
+  findTask?: (taskId: string) => TaskSummary | undefined;
 }
 
 const INPUT_NOT_FOUND =
@@ -34,6 +36,7 @@ export class DesktopCdpAdapter implements AgentAdapter {
   private readonly cdpPort: number;
   private readonly enabled: boolean;
   private readonly traeExecutable?: string;
+  private readonly findTask?: (taskId: string) => TaskSummary | undefined;
 
   private readonly tasks = new Map<string, TaskSummary>();
   private readonly listeners = new Set<
@@ -49,6 +52,7 @@ export class DesktopCdpAdapter implements AgentAdapter {
     this.cdpPort = options.cdpPort ?? 9222;
     this.enabled = options.enabled === true;
     this.traeExecutable = options.traeExecutable;
+    this.findTask = options.findTask;
   }
 
   async init(): Promise<void> {
@@ -157,9 +161,11 @@ export class DesktopCdpAdapter implements AgentAdapter {
 
   async send(taskId: string, text: string): Promise<void> {
     this.ensureAvailable();
-    if (!this.tasks.has(taskId)) {
+    const known = this.tasks.get(taskId) ?? this.findTask?.(taskId);
+    if (!known || known.backend !== 'desktop-cdp') {
       throw new Error(`未知任务：${taskId}`);
     }
+    this.tasks.set(taskId, { ...known });
 
     await this.inject(text);
     const ts = Date.now();
@@ -268,9 +274,13 @@ export class DesktopCdpAdapter implements AgentAdapter {
   }
 }
 
-export function createDesktopCdpAdapter(config: Config): DesktopCdpAdapter {
+export function createDesktopCdpAdapter(
+  config: Config,
+  findTask?: (taskId: string) => TaskSummary | undefined,
+): DesktopCdpAdapter {
   return new DesktopCdpAdapter({
     cdpPort: config.cdp.port,
     enabled: config.experimental.desktopCdp,
+    findTask,
   });
 }

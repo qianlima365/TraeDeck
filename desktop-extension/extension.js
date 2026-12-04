@@ -24,6 +24,7 @@ const RESULT_NOTE = '结果请通过桌面只读适配器查看';
 
 const bridgeDir = path.join(os.homedir(), '.traedeck');
 const bridgeFile = path.join(bridgeDir, 'extension.json');
+const bridgesDir = path.join(bridgeDir, 'bridges');
 const secretFile = path.join(bridgeDir, 'extension-secret');
 
 const state = {
@@ -124,7 +125,87 @@ function startServer(server, basePort) {
   });
 }
 
+function instanceFile(pid) {
+  return path.join(bridgesDir, `${pid}.json`);
+}
+
+function currentWorkspaces() {
+  try {
+    const folders = vscode.workspace.workspaceFolders || [];
+    return folders
+      .map((folder) => (folder && folder.uri ? folder.uri.fsPath : ''))
+      .filter((item) => typeof item === 'string' && item.length > 0);
+  } catch (error) {
+    log(`读取工作区目录失败：${errorText(error)}`);
+    return [];
+  }
+}
+
+/** 每个窗口写一份实例注册文件，守护进程据此把任务路由到项目所在的窗口。 */
+function writeInstanceFile(port, secret) {
+  ensureDir(bridgesDir);
+  const payload = {
+    port,
+    secret,
+    pid: process.pid,
+    app: APP_ID,
+    workspaces: currentWorkspaces(),
+    updatedAt: new Date().toISOString(),
+  };
+  const file = instanceFile(process.pid);
+  try {
+    fs.writeFileSync(file, `${JSON.stringify(payload, null, 2)}\n`, {
+      mode: 0o600,
+      encoding: 'utf8',
+    });
+    fs.chmodSync(file, 0o600);
+  } catch (error) {
+    log(`写入实例注册文件失败：${errorText(error)}`);
+  }
+}
+
+function removeInstanceFile() {
+  try {
+    fs.unlinkSync(instanceFile(process.pid));
+  } catch (error) {
+    if (error && error.code !== 'ENOENT') {
+      log(`删除实例注册文件失败：${errorText(error)}`);
+    }
+  }
+}
+
+function readBridgeOwnerPid() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(bridgeFile, 'utf8'));
+    return typeof parsed.pid === 'number' ? parsed.pid : null;
+  } catch {
+    return null;
+  }
+}
+
+function isPidAlive(pid) {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM 表示进程存在但无权发信号
+    return Boolean(error && error.code === 'EPERM');
+  }
+}
+
+/**
+ * 写入扩展状态文件。若已有其他存活实例占用，则跳过，避免临时窗口把主实例的状态覆盖掉。
+ */
 function writeBridgeFile(port, secret) {
+  const owner = readBridgeOwnerPid();
+  if (owner !== null && owner !== process.pid && isPidAlive(owner)) {
+    log(`已有 TraeDeck 桥在运行（pid ${owner}），跳过写入状态文件`);
+    return false;
+  }
+
   ensureDir(bridgeDir);
   const payload = {
     port,
@@ -142,9 +223,16 @@ function writeBridgeFile(port, secret) {
   } catch (error) {
     log(`设置扩展状态文件权限失败：${errorText(error)}`);
   }
+  return true;
 }
 
 function removeBridgeFile() {
+  // 只删除自己写入的状态文件，避免误删其他实例的
+  const owner = readBridgeOwnerPid();
+  if (owner !== null && owner !== process.pid) {
+    log(`状态文件属于 pid ${owner}，跳过删除`);
+    return;
+  }
   try {
     fs.unlinkSync(bridgeFile);
   } catch (error) {
@@ -239,18 +327,55 @@ function summarizeAttempts(attempts) {
 }
 
 /**
- * 依次尝试标准注入命令；全部失败后仅探测候选命令，不盲目执行未知命令。
+ * 依次尝试注入命令：优先 Trae 原生 icube.chat.sendToAgentNonBlocking（返回 sessionId），
+ * 再回退 VS Code 标准 workbench.action.chat.open；全部失败后仅探测候选命令，不盲目执行。
  */
-async function tryInject(prompt) {
+async function tryInject(prompt, newSession = true) {
   const attempts = [];
 
+  // 首选：Trae 原生命令，inputs 为字符串数组，返回 { sessionId }
+  try {
+    const inputs = [prompt];
+    const options = { newSession };
+    const result = await vscode.commands.executeCommand(
+      'icube.chat.sendToAgentNonBlocking',
+      inputs,
+      options,
+    );
+    const sessionId =
+      result && typeof result.sessionId === 'string' && result.sessionId
+        ? result.sessionId
+        : undefined;
+    attempts.push({
+      step: 1,
+      command: 'icube.chat.sendToAgentNonBlocking',
+      ok: true,
+      sessionId,
+    });
+    return {
+      ok: true,
+      method: 'icube.chat.sendToAgentNonBlocking',
+      sessionId,
+      attempts,
+      commands: [],
+    };
+  } catch (error) {
+    attempts.push({
+      step: 1,
+      command: 'icube.chat.sendToAgentNonBlocking',
+      ok: false,
+      error: errorText(error),
+    });
+  }
+
+  // 备选：VS Code 标准聊天命令（Trae 未改名时应可用）
   try {
     await vscode.commands.executeCommand('workbench.action.chat.open', {
       query: prompt,
       isPartialQuery: false,
     });
     attempts.push({
-      step: 1,
+      step: 2,
       command: 'workbench.action.chat.open',
       ok: true,
     });
@@ -262,34 +387,8 @@ async function tryInject(prompt) {
     };
   } catch (error) {
     attempts.push({
-      step: 1,
+      step: 2,
       command: 'workbench.action.chat.open',
-      ok: false,
-      error: errorText(error),
-    });
-  }
-
-  try {
-    await vscode.commands.executeCommand('workbench.action.chat.focusInput');
-    await vscode.commands.executeCommand('workbench.action.chat.open', {
-      query: prompt,
-    });
-    attempts.push({
-      step: 2,
-      command: 'workbench.action.chat.focusInput + workbench.action.chat.open',
-      ok: true,
-    });
-    return {
-      ok: true,
-      method:
-        'workbench.action.chat.focusInput+workbench.action.chat.open',
-      attempts,
-      commands: [],
-    };
-  } catch (error) {
-    attempts.push({
-      step: 2,
-      command: 'workbench.action.chat.focusInput + workbench.action.chat.open',
       ok: false,
       error: errorText(error),
     });
@@ -307,6 +406,25 @@ async function tryInject(prompt) {
   return { ok: false, method: 'none', attempts, commands };
 }
 
+function normalizePath(input) {
+  try {
+    return path.resolve(String(input || ''));
+  } catch {
+    return '';
+  }
+}
+
+function isSameOrInside(parent, child) {
+  const relative = path.relative(parent, child);
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+}
+
+function workspaceMatches(projectPath) {
+  const target = normalizePath(projectPath);
+  if (!target) return true;
+  return currentWorkspaces().some((workspace) => isSameOrInside(normalizePath(workspace), target));
+}
+
 async function handleInject(res, body) {
   const prompt = typeof body.prompt === 'string' ? body.prompt : '';
   if (!prompt.trim()) {
@@ -314,9 +432,22 @@ async function handleInject(res, body) {
     return;
   }
 
+  const projectPath = typeof body.projectPath === 'string' ? body.projectPath : '';
+  if (projectPath && !workspaceMatches(projectPath)) {
+    sendJson(res, 409, {
+      ok: false,
+      error: 'workspace-mismatch',
+      reason: `当前窗口未打开该项目：${projectPath}`,
+      workspaces: currentWorkspaces(),
+    });
+    return;
+  }
+
+  const newSession = body.newSession !== false;
+
   let outcome;
   try {
-    outcome = await tryInject(prompt);
+    outcome = await tryInject(prompt, newSession);
   } catch (error) {
     sendJson(res, 500, {
       ok: false,
@@ -330,16 +461,20 @@ async function handleInject(res, body) {
   }
 
   if (outcome.ok) {
+    const sessionId =
+      outcome.sessionId ||
+      (typeof body.sessionId === 'string' && body.sessionId.length > 0
+        ? body.sessionId
+        : undefined);
     sendJson(res, 200, {
       ok: true,
       method: outcome.method,
       injected: true,
-      resultReadable: false,
-      note: RESULT_NOTE,
-      sessionId:
-        typeof body.sessionId === 'string' && body.sessionId.length > 0
-          ? body.sessionId
-          : undefined,
+      resultReadable: true,
+      note: outcome.sessionId
+        ? '已获得 Trae 会话 ID，可通过桌面只读适配器读取进度'
+        : RESULT_NOTE,
+      sessionId,
       attempts: outcome.attempts,
     });
     return;
@@ -357,6 +492,128 @@ async function handleInject(res, body) {
   });
 }
 
+async function handleChatRead(res, body) {
+  const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+  const attempts = [];
+
+  // 策略一：调用 VS Code 聊天导出命令写入临时文件
+  try {
+    const file = path.join(
+      os.tmpdir(),
+      `traedeck-chat-${process.pid}-${Date.now()}.json`,
+    );
+    await vscode.commands.executeCommand(
+      'workbench.action.chat.export',
+      vscode.Uri.file(file),
+    );
+    if (fs.existsSync(file)) {
+      const raw = fs.readFileSync(file, 'utf8');
+      try {
+        fs.unlinkSync(file);
+      } catch {
+        // 忽略清理失败
+      }
+      const text = extractExportText(raw);
+      if (text) {
+        sendJson(res, 200, {
+          ok: true,
+          strategy: 'export',
+          sessionId,
+          text,
+          attempts,
+        });
+        return;
+      }
+      attempts.push({
+        strategy: 'export',
+        ok: false,
+        reason: '导出文件中没有可读文本',
+      });
+    } else {
+      attempts.push({
+        strategy: 'export',
+        ok: false,
+        reason: '命令未生成导出文件',
+      });
+    }
+  } catch (error) {
+    attempts.push({ strategy: 'export', ok: false, reason: errorText(error) });
+  }
+
+  // 策略二：复制全部对话到剪贴板，读取后恢复原剪贴板
+  try {
+    const previous = await vscode.env.clipboard.readText();
+    await vscode.commands.executeCommand('workbench.action.chat.copyAll');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const text = await vscode.env.clipboard.readText();
+    if (text && text !== previous) {
+      try {
+        await vscode.env.clipboard.writeText(previous);
+      } catch {
+        // 恢复失败不影响返回
+      }
+      sendJson(res, 200, {
+        ok: true,
+        strategy: 'copyAll',
+        sessionId,
+        text,
+        attempts,
+      });
+      return;
+    }
+    attempts.push({
+      strategy: 'copyAll',
+      ok: false,
+      reason: '剪贴板内容未变化',
+    });
+  } catch (error) {
+    attempts.push({ strategy: 'copyAll', ok: false, reason: errorText(error) });
+  }
+
+  sendJson(res, 200, { ok: false, sessionId, attempts });
+}
+
+/** 从聊天导出 JSON 中尽量提取可见文本。 */
+function extractExportText(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return raw.trim();
+  }
+
+  const chunks = [];
+  const seen = new Set();
+
+  const walk = (node, depth) => {
+    if (depth > 12 || node === null || node === undefined) return;
+    if (typeof node === 'string') return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    if (typeof node !== 'object') return;
+
+    for (const [key, value] of Object.entries(node)) {
+      if (
+        typeof value === 'string' &&
+        value.trim() &&
+        /^(text|value|markdown|content|response|message)$/i.test(key)
+      ) {
+        if (!seen.has(value)) {
+          seen.add(value);
+          chunks.push(value);
+        }
+        continue;
+      }
+      if (typeof value === 'object') walk(value, depth + 1);
+    }
+  };
+
+  walk(parsed, 0);
+  return chunks.join('\n\n').trim();
+}
+
 async function handleSpike(res, body) {
   const prompt =
     typeof body.prompt === 'string' && body.prompt.trim().length > 0
@@ -364,7 +621,7 @@ async function handleSpike(res, body) {
       : 'TraeDeck spike';
 
   const commands = await probeChatCommands();
-  const outcome = await tryInject(prompt);
+  const outcome = await tryInject(prompt, true);
 
   sendJson(res, 200, {
     ok: true,
@@ -376,6 +633,7 @@ async function handleSpike(res, body) {
     resultReadable: false,
     note: RESULT_NOTE,
     prompt,
+    workspaces: currentWorkspaces(),
     attempts: outcome.attempts,
     commandCount: commands.length,
     commands: commands.slice(0, MAX_COMMAND_LIST),
@@ -383,11 +641,47 @@ async function handleSpike(res, body) {
   });
 }
 
+async function handleOpenFolder(res, body) {
+  const target = normalizePath(body.path);
+  if (!target) {
+    sendJson(res, 400, { ok: false, error: 'path 不能为空' });
+    return;
+  }
+  try {
+    const stat = fs.statSync(target);
+    if (!stat.isDirectory()) {
+      sendJson(res, 400, { ok: false, error: `不是目录：${target}` });
+      return;
+    }
+  } catch (error) {
+    sendJson(res, 400, { ok: false, error: `目录不存在：${errorText(error)}` });
+    return;
+  }
+
+  try {
+    await vscode.commands.executeCommand(
+      'vscode.openFolder',
+      vscode.Uri.file(target),
+      { forceNewWindow: true },
+    );
+    sendJson(res, 200, { ok: true, opened: target });
+  } catch (error) {
+    sendJson(res, 500, { ok: false, error: errorText(error) });
+  }
+}
+
 async function handleRequest(req, res) {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   const pathname = url.pathname;
 
-  if (pathname !== '/health' && pathname !== '/inject' && pathname !== '/spike') {
+  if (
+    pathname !== '/health' &&
+    pathname !== '/inject' &&
+    pathname !== '/spike' &&
+    pathname !== '/open-folder' &&
+    pathname !== '/session-status' &&
+    pathname !== '/chat-read'
+  ) {
     sendJson(res, 404, { ok: false, error: '未知端点' });
     return;
   }
@@ -410,6 +704,50 @@ async function handleRequest(req, res) {
       app: APP_ID,
       version: vscode.version,
       pid: process.pid,
+      workspaces: currentWorkspaces(),
+    });
+    return;
+  }
+
+  if (pathname === '/session-status') {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { ok: false, error: '仅支持 GET' });
+      return;
+    }
+    const sessionId = url.searchParams.get('sessionId') || '';
+    if (!sessionId) {
+      sendJson(res, 400, { ok: false, error: '缺少参数 sessionId' });
+      return;
+    }
+    let status;
+    let windowIdle;
+    try {
+      status = await vscode.commands.executeCommand(
+        'icube.chat.getSessionRunningStatus',
+        { sessionId },
+      );
+    } catch (error) {
+      sendJson(res, 200, {
+        ok: false,
+        sessionId,
+        error: errorText(error),
+      });
+      return;
+    }
+    try {
+      const state = await vscode.commands.executeCommand(
+        'icube.chat.getWindowTaskState',
+      );
+      if (state && typeof state === 'object') windowIdle = state.idle === true;
+    } catch {
+      // 窗口状态不可用时忽略
+    }
+    sendJson(res, 200, {
+      ok: true,
+      sessionId,
+      status: typeof status === 'string' ? status : undefined,
+      windowIdle,
+      workspaces: currentWorkspaces(),
     });
     return;
   }
@@ -429,6 +767,14 @@ async function handleRequest(req, res) {
 
   if (pathname === '/inject') {
     await handleInject(res, body);
+    return;
+  }
+  if (pathname === '/open-folder') {
+    await handleOpenFolder(res, body);
+    return;
+  }
+  if (pathname === '/chat-read') {
+    await handleChatRead(res, body);
     return;
   }
   await handleSpike(res, body);
@@ -462,6 +808,7 @@ function createServer() {
 async function shutdown() {
   if (state.disposed) return;
   state.disposed = true;
+  removeInstanceFile();
   removeBridgeFile();
 
   const server = state.server;
@@ -651,10 +998,16 @@ async function activate(context) {
     state.server = server;
     state.port = port;
 
-    writeBridgeFile(port, state.secret);
+    const written = writeBridgeFile(port, state.secret);
+    writeInstanceFile(port, state.secret);
 
     log(`TraeDeck Desktop Bridge 已监听 http://127.0.0.1:${port}`);
-    log(`扩展状态文件：${bridgeFile}`);
+    log(
+      written
+        ? `扩展状态文件：${bridgeFile}`
+        : `未写入状态文件，沿用已有实例的 ${bridgeFile}`,
+    );
+    log(`实例工作区：${currentWorkspaces().join(', ') || '（未打开文件夹）'}`);
     log('注入结果无法直接回读，请通过桌面只读适配器查看任务进度。');
 
     context.subscriptions.push({
@@ -666,10 +1019,12 @@ async function activate(context) {
     });
 
     process.once('exit', () => {
+      removeInstanceFile();
       removeBridgeFile();
     });
   } catch (error) {
     log(`启动 TraeDeck Desktop Bridge 失败：${errorText(error)}`);
+    removeInstanceFile();
     removeBridgeFile();
     try {
       if (state.server) state.server.close();

@@ -52,7 +52,20 @@ export type ToolCallStatus =
   | 'cancelled';
 
 export type TaskEvent =
-  | { type: 'message'; ts: number; role: 'user' | 'assistant'; text: string }
+  | {
+      type: 'message';
+      ts: number;
+      role: 'user' | 'assistant';
+      text: string;
+      /** 同一键的消息会覆盖显示，用于流式答复的增量更新 */
+      replaceKey?: string;
+      /** 桌面版 Trae 面板提供：消耗额度 */
+      cost?: string;
+      /** 桌面版 Trae 面板提供：任务进度，例如 9% */
+      progress?: string;
+      /** 桌面版 Trae 面板提供：建议指令 */
+      suggestions?: string[];
+    }
   | { type: 'thought'; ts: number; text: string }
   | {
       type: 'tool_call';

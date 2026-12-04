@@ -7,6 +7,8 @@
 
 const MACHINES_KEY = 'traedeck.machines';
 const SELECTED_KEY = 'traedeck.selected';
+const LAST_PROJECT_KEY = 'traedeck.lastProject';
+const LAST_BACKEND_KEY = 'traedeck.lastBackend';
 const PROJECTS_TTL = 30_000;
 
 const STATUS_LABEL = {
@@ -55,6 +57,10 @@ const state = {
   projects: [],
   projectsAt: 0,
   rotateSupport: {},
+  lastProject: localStorage.getItem(LAST_PROJECT_KEY) || '',
+  lastBackend: localStorage.getItem(LAST_BACKEND_KEY) || '',
+  attachments: [],
+  uploading: false,
 };
 
 const wsState = {
@@ -245,7 +251,10 @@ async function request(machine, path, options = {}) {
   const url = `${normalizeBaseUrl(machine.baseUrl)}${path}`;
   const headers = { Authorization: `Bearer ${machine.token}` };
   let body;
-  if (options.body !== undefined) {
+  if (options.rawBody !== undefined) {
+    headers['Content-Type'] = options.contentType || 'application/octet-stream';
+    body = options.rawBody;
+  } else if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(options.body);
   }
@@ -447,7 +456,7 @@ function handleWsMessage(message) {
     if (machine && state.machineCache[machine.id] && state.machineCache[machine.id].info) {
       state.machineCache[machine.id].info.adapters = state.adapters;
     }
-    buildBackendOptions();
+    if (state.detail && state.detail.draft) syncComposerSelectors();
     if (state.view === 'machines') renderMachines();
     if (state.detail) updateComposer();
     return;
@@ -499,7 +508,6 @@ function boot() {
   }
 
   bind();
-  buildBackendOptions();
   renderAll();
 
   if (currentMachine()) {
@@ -618,7 +626,7 @@ async function loadMachine() {
       saveMachines();
     }
     updateHeader();
-    buildBackendOptions();
+    if (state.detail && state.detail.draft) syncComposerSelectors();
     if (state.view === 'machines') renderMachines();
     return data;
   } catch (error) {
@@ -874,12 +882,27 @@ async function ensureProjects() {
   }
 }
 
+function lastPathSegment(value) {
+  return String(value || '').split(/[\\/]/).filter(Boolean).pop() || '';
+}
+
+function projectTitle(project) {
+  if (!project) return '未选择';
+  return project.name || lastPathSegment(project.path) || '未命名项目';
+}
+
 function fillProjectSelect(select, projects, placeholder = '选择项目') {
   if (!select) return;
+  const previous = select.value;
   select.replaceChildren(new Option(placeholder, ''));
   for (const project of projects) {
     const branch = project.isGit ? ` · ${project.branch || 'git'}` : '';
-    select.append(new Option(`${project.name || project.path}${branch}`, project.path));
+    select.append(new Option(`${projectTitle(project)}${branch}`, project.path));
+  }
+  if (previous && projects.some((project) => project.path === previous)) {
+    select.value = previous;
+  } else if (!select.value && projects.length > 0) {
+    select.value = projects[0].path;
   }
 }
 
@@ -1004,27 +1027,29 @@ function upsertTask(task) {
   }
 }
 
-function toggleNewTaskForm() {
-  const form = $('#newTaskForm');
-  if (!form) return;
-  const willShow = form.classList.contains('hidden');
-  form.classList.toggle('hidden', !willShow);
-  if (willShow) {
-    buildBackendOptions();
-    updateBackendHint();
-    loadProjects()
-      .then((projects) => {
-        fillProjectSelect($('#projectSelect'), projects, '选择项目');
-      })
-      .catch((error) => toast(error.message, 'error'));
-    form.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
+/* ---------------- 新建任务（草稿会话） ---------------- */
+
+function openDraft() {
+  state.detail = {
+    id: null,
+    draft: true,
+    task: null,
+    events: [],
+    decided: new Set(),
+    loading: false,
+    error: null,
+    stick: true,
+    projectPath: state.lastProject,
+    backend: state.lastBackend,
+  };
+  resetAttachments();
+  showDetailPanel(true);
+  renderDetail();
+  syncComposerSelectors();
 }
 
-function buildBackendOptions() {
-  const select = $('#backendSelect');
+function fillBackendSelect(select, preferred) {
   if (!select) return;
-  const previous = select.value;
   select.replaceChildren();
 
   for (const backend of BACKENDS) {
@@ -1032,52 +1057,203 @@ function buildBackendOptions() {
     const unavailable = Boolean(adapter && adapter.available === false);
     const disabled = Boolean(backend.disabled || unavailable);
     const suffix = unavailable ? `（不可用：${adapter.reason || '未检测到'}）` : '';
-    select.append(
-      new Option(`${backend.label}${suffix}`, backend.id, false, previous === backend.id),
-    );
-    if (disabled) select.lastElementChild.disabled = true;
+    const option = new Option(`${backend.label}${suffix}`, backend.id);
+    option.disabled = disabled;
+    select.append(option);
   }
 
+  for (const id of [preferred, 'acp']) {
+    if (!id) continue;
+    const option = [...select.options].find((item) => item.value === id && !item.disabled);
+    if (option) {
+      select.value = option.value;
+      break;
+    }
+  }
   if (!select.value) {
     const firstEnabled = [...select.options].find((option) => !option.disabled);
     if (firstEnabled) select.value = firstEnabled.value;
   }
 }
 
-function updateBackendHint() {
-  const select = $('#backendSelect');
-  const hint = $('#backendHint');
-  if (!select || !hint) return;
+function syncComposerSelectors() {
+  const detail = state.detail;
+  const projectSelect = $('#composerProject');
+  const backendSelect = $('#composerBackend');
+  if (!detail || !projectSelect || !backendSelect) return;
 
-  const backend = select.value;
-  if (backend === 'exec') {
-    hint.textContent = 'exec 模式无逐次审批授权，命令会直接执行，请谨慎下发。';
-    show(hint);
-  } else if (EXPERIMENTAL_BACKENDS.has(backend)) {
-    hint.textContent = '实验性后端：依赖非官方接口，可能随 Trae 升级失效，下发前需要二次确认。';
-    show(hint);
-  } else {
-    hide(hint);
+  fillBackendSelect(backendSelect, detail.backend);
+  const draft = Boolean(detail.draft);
+  backendSelect.disabled = !draft;
+
+  if (!draft) {
+    projectSelect.disabled = true;
+    projectSelect.replaceChildren(
+      new Option(lastPathSegment(detail.projectPath) || '—', detail.projectPath || ''),
+    );
+    // 历史任务展示其实际使用的后端，即使当前不可用
+    if (detail.backend) {
+      let option = [...backendSelect.options].find((item) => item.value === detail.backend);
+      if (!option) {
+        option = new Option(detail.backend, detail.backend);
+        backendSelect.append(option);
+      }
+      option.disabled = false;
+      backendSelect.value = detail.backend;
+    }
+    backendSelect.disabled = true;
+    return;
+  }
+
+  projectSelect.disabled = false;
+  loadProjects()
+    .then((projects) => {
+      if (!state.detail || state.detail !== detail) return;
+      fillProjectSelect(projectSelect, projects, '选择项目');
+      if (detail.projectPath && projects.some((item) => item.path === detail.projectPath)) {
+        projectSelect.value = detail.projectPath;
+      }
+      detail.projectPath = projectSelect.value || '';
+      detail.backend = backendSelect.value || '';
+      rememberComposerSelection(detail.projectPath, '');
+      updateComposer();
+    })
+    .catch((error) => toast(error.message, 'error'));
+}
+
+function onComposerSelectionChange() {
+  const detail = state.detail;
+  if (!detail || !detail.draft) return;
+  detail.projectPath = $('#composerProject')?.value || '';
+  detail.backend = $('#composerBackend')?.value || '';
+  rememberComposerSelection(detail.projectPath, detail.backend);
+  updateComposer();
+}
+
+function rememberComposerSelection(projectPath, backend) {
+  if (projectPath) {
+    state.lastProject = projectPath;
+    localStorage.setItem(LAST_PROJECT_KEY, projectPath);
+  }
+  if (backend) {
+    state.lastBackend = backend;
+    localStorage.setItem(LAST_BACKEND_KEY, backend);
   }
 }
 
-async function onCreateTask(event) {
-  event.preventDefault();
+/* ---------------- 附件上传 ---------------- */
+
+function renderAttachments() {
+  const box = $('#composerAttachments');
+  if (!box) return;
+  box.replaceChildren();
+
+  if (!state.attachments.length && !state.uploading) {
+    hide(box);
+    return;
+  }
+  show(box);
+
+  for (const item of state.attachments) {
+    box.append(
+      el('span', { class: 'attach-chip' }, [
+        el('span', { class: 'attach-name', title: item.path }, item.name),
+        el(
+          'button',
+          {
+            class: 'attach-remove',
+            type: 'button',
+            title: '移除',
+            onclick: () => {
+              state.attachments = state.attachments.filter((entry) => entry.path !== item.path);
+              renderAttachments();
+              updateComposer();
+            },
+          },
+          '×',
+        ),
+      ]),
+    );
+  }
+  if (state.uploading) {
+    box.append(el('span', { class: 'attach-chip' }, '上传中…'));
+  }
+}
+
+function resetAttachments() {
+  state.attachments = [];
+  state.uploading = false;
+  renderAttachments();
+}
+
+async function uploadAttachment(file) {
+  if (!file || state.uploading) return;
+  if (file.size > 25 * 1024 * 1024) {
+    toast('文件超过 25MB 限制', 'error');
+    return;
+  }
+  const machine = currentMachine();
+  if (!machine) {
+    toast('请先添加机器', 'error');
+    return;
+  }
+
+  state.uploading = true;
+  renderAttachments();
+  updateComposer();
+  try {
+    const { data } = await request(
+      machine,
+      `/api/uploads?name=${encodeURIComponent(file.name || 'file')}`,
+      {
+        method: 'POST',
+        rawBody: file,
+        contentType: file.type || 'application/octet-stream',
+        timeout: 60_000,
+      },
+    );
+    state.attachments = state.attachments.concat({
+      path: data.path,
+      name: data.name || file.name || '文件',
+      size: data.size || file.size || 0,
+    });
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    state.uploading = false;
+    renderAttachments();
+    updateComposer();
+  }
+}
+
+function composeOutgoingText(text) {
+  if (!state.attachments.length) return text;
+  const list = state.attachments.map((item) => `- ${item.path}`).join('\n');
+  return `${text}\n\n附件文件：\n${list}`;
+}
+
+function backendWarning(backend) {
+  if (backend === 'exec') return 'exec 模式无逐次审批授权，命令会直接执行，请谨慎下发。';
+  if (EXPERIMENTAL_BACKENDS.has(backend)) {
+    return '实验性后端：依赖非官方接口，可能随 Trae 升级失效。';
+  }
+  return '';
+}
+
+async function createTaskFromDraft(text, input, button) {
   if (!currentMachine()) {
     toast('请先添加机器', 'error');
     return;
   }
 
-  const projectPath = $('#projectSelect').value;
-  const prompt = $('#taskPrompt').value.trim();
-  const backend = $('#backendSelect').value || 'acp';
-
+  const projectPath = $('#composerProject')?.value || '';
+  const backend = $('#composerBackend')?.value || '';
   if (!projectPath) {
     toast('请选择项目', 'error');
     return;
   }
-  if (!prompt) {
-    toast('请输入任务内容', 'error');
+  if (!backend) {
+    toast('请选择执行后端', 'error');
     return;
   }
   if (
@@ -1088,27 +1264,32 @@ async function onCreateTask(event) {
   ) {
     return;
   }
-
-  const button = $('#createTaskBtn');
   if (button.disabled) return;
+
   button.disabled = true;
   button.textContent = '下发中…';
-
   try {
     const task = await api('/api/tasks', {
       method: 'POST',
-      body: { projectPath, prompt, backend },
+      body: { projectPath, prompt: text, backend },
+      timeout: 45_000,
     });
+    rememberComposerSelection(projectPath, backend);
+    input.value = '';
+    resetAttachments();
     toast('任务已创建', 'success');
-    $('#taskPrompt').value = '';
-    hide($('#newTaskForm'));
     await refreshTasks(true);
-    if (task && task.id) openDetail(task.id);
+    if (task && task.id) {
+      await openDetail(task.id);
+    } else {
+      updateComposer();
+    }
   } catch (error) {
     toast(error.message, 'error');
   } finally {
     button.disabled = false;
-    button.textContent = '下发任务';
+    button.textContent = '发送';
+    updateComposer();
   }
 }
 
@@ -1123,23 +1304,30 @@ function showDetailPanel(visible) {
 
 function closeDetail() {
   state.detail = null;
+  resetAttachments();
   showDetailPanel(false);
   if (state.view === 'tasks') refreshTasks(true);
 }
 
 async function openDetail(id) {
   if (!id) return;
+  const summary = state.tasks.find((item) => item.id === id) || null;
   state.detail = {
     id,
-    task: null,
+    draft: false,
+    task: summary,
     events: [],
     decided: new Set(),
     loading: true,
     error: null,
     stick: true,
+    projectPath: (summary && summary.projectPath) || '',
+    backend: (summary && summary.backend) || '',
   };
+  resetAttachments();
   showDetailPanel(true);
   renderDetail();
+  syncComposerSelectors();
   await refreshDetail(false);
 }
 
@@ -1154,6 +1342,9 @@ async function refreshDetail(silent) {
     if (state.detail !== detail) return;
     detail.task = data.task || null;
     detail.events = Array.isArray(data.events) ? data.events : [];
+    detail.projectPath = (detail.task && detail.task.projectPath) || detail.projectPath;
+    detail.backend = (detail.task && detail.task.backend) || detail.backend;
+    rememberComposerSelection(detail.projectPath, detail.backend);
     detail.error = null;
   } catch (error) {
     if (state.detail !== detail) return;
@@ -1169,7 +1360,9 @@ function renderDetail() {
   const detail = state.detail;
   if (!detail) return;
 
-  $('#detailTitle').textContent = (detail.task && detail.task.title) || detail.id;
+  $('#detailTitle').textContent = detail.draft
+    ? '新任务'
+    : (detail.task && detail.task.title) || detail.id || '任务';
   renderDetailMeta();
 
   const errorBox = $('#detailError');
@@ -1188,12 +1381,29 @@ function renderDetail() {
       el(
         'p',
         { class: 'hint center' },
-        detail.loading ? '加载中…' : detail.task ? '暂无事件' : '等待任务数据…',
+        detail.draft
+          ? '输入任务内容，选择项目和后端后发送。'
+          : detail.loading
+            ? '加载中…'
+            : detail.task
+              ? '暂无事件'
+              : '等待任务数据…',
       ),
     );
   } else {
     const fragment = document.createDocumentFragment();
+    const replaceIndex = new Map();
+    const ordered = [];
     for (const event of detail.events) {
+      const key = event && event.replaceKey;
+      if (key && replaceIndex.has(key)) {
+        ordered[replaceIndex.get(key)] = event;
+      } else {
+        if (key) replaceIndex.set(key, ordered.length);
+        ordered.push(event);
+      }
+    }
+    for (const event of ordered) {
       fragment.append(renderEvent(event, detail));
     }
     feed.append(fragment);
@@ -1217,17 +1427,13 @@ function renderDetailMeta() {
   if (!task) {
     if (cancel) cancel.classList.add('hidden');
     if (diffButton) diffButton.disabled = true;
+    if (detail.draft) meta.append(el('span', { class: 'detail-sub' }, '新任务'));
     return;
   }
 
-  meta.append(
-    el('span', { class: `chip status-${task.status}` }, STATUS_LABEL[task.status] || task.status),
-  );
-  meta.append(el('span', { class: 'chip' }, task.source === 'desktop' ? '桌面' : 'traecli'));
-  meta.append(el('span', { class: 'chip' }, task.backend || '—'));
-  if (task.projectPath) {
-    meta.append(el('span', { class: 'chip' }, task.projectPath.split('/').filter(Boolean).pop() || ''));
-  }
+  const parts = [STATUS_LABEL[task.status] || task.status];
+  if (task.backend) parts.push(task.backend);
+  meta.append(el('span', { class: 'detail-sub' }, parts.join(' · ')));
 
   if (cancel) {
     const cancellable = task.status === 'running' || task.status === 'queued';
@@ -1254,11 +1460,39 @@ function updateComposer() {
   const input = $('#detailInput');
   const send = $('#detailSend');
   const hint = $('#composerHint');
+  const projectSelect = $('#composerProject');
+  const backendSelect = $('#composerBackend');
+  const attach = $('#attachBtn');
   if (!detail || !input || !send || !hint) return;
+  if (attach) attach.disabled = state.uploading;
+
+  if (detail.draft) {
+    if (projectSelect) projectSelect.disabled = false;
+    if (backendSelect) backendSelect.disabled = false;
+
+    const projectPath = (projectSelect && projectSelect.value) || detail.projectPath || '';
+    const backend = (backendSelect && backendSelect.value) || detail.backend || '';
+    const ready = Boolean(projectPath && backend);
+
+    input.disabled = false;
+    input.placeholder = '输入任务内容…';
+    send.disabled = state.uploading || !ready || !input.value.trim();
+
+    const message = ready ? backendWarning(backend) : '请选择项目和后端';
+    hint.textContent = message;
+    hint.classList.toggle('warn', ready && Boolean(message));
+    hint.classList.toggle('hidden', !message);
+    return;
+  }
+
+  if (projectSelect) projectSelect.disabled = true;
+  if (backendSelect) backendSelect.disabled = true;
+  input.placeholder = '继续对话…';
 
   const capability = sendCapability(detail.task);
   input.disabled = !capability.allowed;
-  send.disabled = !capability.allowed;
+  send.disabled = state.uploading || !capability.allowed || !input.value.trim();
+  hint.classList.remove('warn');
 
   if (capability.allowed) {
     hide(hint);
@@ -1266,6 +1500,211 @@ function updateComposer() {
     hint.textContent = `无法继续对话：${capability.reason}`;
     show(hint);
   }
+}
+
+const MD_ESCAPE = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+function escapeHtml(value) {
+  return String(value || '').replace(/[&<>"']/g, (ch) => MD_ESCAPE[ch]);
+}
+
+function renderInline(text) {
+  return text
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+    .replace(
+      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noreferrer">$1</a>',
+    );
+}
+
+function renderTable(lines) {
+  const rows = lines.map((line) =>
+    line
+      .replace(/^\s*\|/, '')
+      .replace(/\|\s*$/, '')
+      .split('|')
+      .map((cell) => cell.trim()),
+  );
+  const hasSeparator =
+    rows.length > 1 && rows[1].every((cell) => /^:?-{2,}:?$/.test(cell));
+  if (!hasSeparator) {
+    return `<p>${rows.map((row) => renderInline(row.join(' | '))).join('<br>')}</p>`;
+  }
+  const header = rows[0];
+  const body = rows.slice(2);
+  let html = `<div class="md-table"><table><thead><tr>${header
+    .map((cell) => `<th>${renderInline(cell)}</th>`)
+    .join('')}</tr></thead><tbody>`;
+  for (const row of body) {
+    while (row.length < header.length) row.push('');
+    html += `<tr>${row
+      .slice(0, header.length)
+      .map((cell) => `<td>${renderInline(cell)}</td>`)
+      .join('')}</tr>`;
+  }
+  return `${html}</tbody></table></div>`;
+}
+
+/** 轻量 Markdown 渲染：标题、列表、引用、表格、代码块、粗体/斜体与行内代码。 */
+function renderBlocks(source) {
+  const lines = source.replace(/\r/g, '').split('\n');
+  let html = '';
+  let paragraph = [];
+  let quote = [];
+  let tableLines = [];
+  const lists = [];
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    html += `<p>${renderInline(paragraph.join('\n')).replace(/\n/g, '<br>')}</p>`;
+    paragraph = [];
+  };
+  const flushQuote = () => {
+    if (!quote.length) return;
+    html += `<blockquote>${renderBlocks(quote.join('\n'))}</blockquote>`;
+    quote = [];
+  };
+  const flushTable = () => {
+    if (!tableLines.length) return;
+    html += renderTable(tableLines);
+    tableLines = [];
+  };
+  const closeListsDownTo = (indent) => {
+    while (lists.length && lists[lists.length - 1].indent > indent) {
+      const list = lists.pop();
+      html += `</li></${list.tag}>`;
+    }
+  };
+  const closeAllLists = () => {
+    while (lists.length) {
+      const list = lists.pop();
+      html += `</li></${list.tag}>`;
+    }
+  };
+  const openList = (tag, indent, content) => {
+    html += `<${tag}>`;
+    lists.push({ tag, indent });
+    html += `<li>${content}`;
+  };
+
+  for (const raw of lines) {
+    const text = raw.trim();
+
+    if (text.includes('|')) {
+      flushParagraph();
+      flushQuote();
+      closeAllLists();
+      tableLines.push(text);
+      continue;
+    }
+    flushTable();
+
+    if (!text) {
+      flushParagraph();
+      flushQuote();
+      closeAllLists();
+      continue;
+    }
+
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(text)) {
+      flushParagraph();
+      flushQuote();
+      closeAllLists();
+      html += '<hr>';
+      continue;
+    }
+
+    const heading = text.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      flushParagraph();
+      flushQuote();
+      closeAllLists();
+      const level = Math.min(heading[1].length + 2, 6);
+      html += `<h${level}>${renderInline(heading[2])}</h${level}>`;
+      continue;
+    }
+
+    if (/^(&gt;|>)/.test(text)) {
+      flushParagraph();
+      closeAllLists();
+      quote.push(text.replace(/^(&gt;|>)\s?/, ''));
+      continue;
+    }
+
+    const item = text.match(/^([-*+•·]|\d+[.)])\s+(.*)$/);
+    if (item) {
+      flushParagraph();
+      flushQuote();
+      const tag = /^\d/.test(item[1]) ? 'ol' : 'ul';
+      const indent = (raw.match(/^\s*/) || [''])[0].replace(/\t/g, '  ').length;
+      let content = item[2];
+      const checkbox = content.match(/^\[([ xX])\]\s+(.*)$/);
+      if (checkbox) {
+        content = `${checkbox[1].toLowerCase() === 'x' ? '☑' : '☐'} ${checkbox[2]}`;
+      }
+      content = renderInline(content);
+
+      if (!lists.length) {
+        openList(tag, indent, content);
+        continue;
+      }
+
+      let current = lists[lists.length - 1];
+      if (indent > current.indent) {
+        openList(tag, indent, content);
+        continue;
+      }
+
+      closeListsDownTo(indent);
+      current = lists[lists.length - 1];
+      if (!current) {
+        openList(tag, indent, content);
+        continue;
+      }
+
+      html += '</li>';
+      if (current.tag !== tag) {
+        lists.pop();
+        html += `</${current.tag}><${tag}>`;
+        lists.push({ tag, indent });
+      }
+      html += `<li>${content}`;
+      continue;
+    }
+
+    if (lists.length) closeAllLists();
+    paragraph.push(text);
+  }
+
+  flushParagraph();
+  flushQuote();
+  flushTable();
+  closeAllLists();
+  return html;
+}
+
+function renderMarkdown(source) {
+  const segments = escapeHtml(source).split('```');
+  let html = '';
+
+  segments.forEach((segment, index) => {
+    if (index % 2 === 1) {
+      const lines = segment.replace(/^\n+/, '').split('\n');
+      const first = (lines[0] || '').trim();
+      const lang = /^[\w+#.-]{1,20}$/.test(first) ? lines.shift().trim() : '';
+      html += `<pre class="md-code"${lang ? ` data-lang="${lang}"` : ''}><code>${lines
+        .join('\n')
+        .replace(/\n+$/, '')}</code></pre>`;
+      return;
+    }
+    if (!segment.trim()) return;
+    html += renderBlocks(segment);
+  });
+
+  return html;
 }
 
 function renderEvent(event, detail) {
@@ -1276,10 +1715,55 @@ function renderEvent(event, detail) {
   switch (event.type) {
     case 'message': {
       const role = event.role === 'user' ? 'user' : 'assistant';
-      return el('div', { class: `msg ${role}` }, [
-        el('div', { class: 'msg-role' }, role === 'user' ? '你' : 'Trae'),
-        el('div', {}, event.text || ''),
-      ]);
+      const node = el('div', { class: `msg ${role}` });
+      if (event.replaceKey) node.dataset.replaceKey = event.replaceKey;
+      if (role === 'user') {
+        const bubble = el('div', { class: 'msg-bubble' });
+        bubble.textContent = event.text || '';
+        node.append(bubble);
+      } else {
+        const body = el('div', { class: 'msg-body md' });
+        body.innerHTML = renderMarkdown(event.text || '');
+        node.append(
+          el('div', { class: 'msg-head' }, [
+            el('span', { class: 'msg-avatar' }, 'T'),
+            el('span', { class: 'msg-name' }, 'Trae'),
+          ]),
+          body,
+        );
+
+        const meta = [];
+        if (event.cost) meta.push(`消耗 ${event.cost}`);
+        if (event.progress) meta.push(String(event.progress));
+        if (meta.length > 0) {
+          node.append(el('div', { class: 'msg-meta' }, meta.join(' · ')));
+        }
+
+        if (Array.isArray(event.suggestions) && event.suggestions.length > 0) {
+          const chips = el('div', { class: 'msg-suggestions' });
+          for (const text of event.suggestions.slice(0, 4)) {
+            chips.append(
+              el(
+                'button',
+                {
+                  class: 'suggest-chip',
+                  type: 'button',
+                  onClick: () => {
+                    const input = $('#detailInput');
+                    if (!input) return;
+                    input.value = text;
+                    input.dispatchEvent(new Event('input'));
+                    input.focus();
+                  },
+                },
+                text,
+              ),
+            );
+          }
+          node.append(chips);
+        }
+      }
+      return node;
     }
 
     case 'thought':
@@ -1457,6 +1941,16 @@ function handleLiveEvent(taskId, event) {
   if (empty) empty.remove();
 
   const stick = isFeedNearBottom();
+  if (event.replaceKey) {
+    const existing = feed.querySelector(
+      `[data-replace-key="${String(event.replaceKey).replace(/["\\]/g, '\\$&')}"]`,
+    );
+    if (existing) {
+      existing.replaceWith(renderEvent(event, detail));
+      if (stick) scrollFeedBottom();
+      return;
+    }
+  }
   feed.append(renderEvent(event, detail));
   if (stick) scrollFeedBottom();
 }
@@ -1497,19 +1991,27 @@ async function onSendPrompt() {
   const button = $('#detailSend');
   const text = input.value.trim();
   if (!text) return;
+  const payload = composeOutgoingText(text);
+
+  if (detail.draft) {
+    await createTaskFromDraft(payload, input, button);
+    return;
+  }
   if (button.disabled) return;
 
   button.disabled = true;
   try {
     await api(`/api/tasks/${encodeURIComponent(detail.id)}/prompt`, {
       method: 'POST',
-      body: { text },
+      body: { text: payload },
     });
     input.value = '';
+    resetAttachments();
+    updateComposer();
   } catch (error) {
     toast(error.message, 'error');
   } finally {
-    button.disabled = false;
+    updateComposer();
   }
 }
 
@@ -2043,10 +2545,17 @@ function bind() {
   }
 
   $('#refreshTasks').addEventListener('click', () => refreshTasks(false));
-  $('#newTaskToggle').addEventListener('click', toggleNewTaskForm);
-  $('#cancelNewTask').addEventListener('click', () => hide($('#newTaskForm')));
-  $('#newTaskForm').addEventListener('submit', onCreateTask);
-  $('#backendSelect').addEventListener('change', updateBackendHint);
+  $('#newTaskToggle').addEventListener('click', openDraft);
+  $('#composerProject').addEventListener('change', onComposerSelectionChange);
+  $('#composerBackend').addEventListener('change', onComposerSelectionChange);
+  $('#attachBtn').addEventListener('click', () => $('#attachInput')?.click());
+  $('#attachInput').addEventListener('change', async (event) => {
+    const files = [...(event.target.files || [])];
+    event.target.value = '';
+    for (const file of files) {
+      await uploadAttachment(file);
+    }
+  });
 
   $('#detailBack').addEventListener('click', closeDetail);
   $('#detailCancel').addEventListener('click', onCancelTask);
@@ -2058,6 +2567,7 @@ function bind() {
       onSendPrompt();
     }
   });
+  $('#detailInput').addEventListener('input', updateComposer);
   $('#detailFeed').addEventListener('scroll', () => {
     if (state.detail) state.detail.stick = isFeedNearBottom();
   });

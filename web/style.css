@@ -558,12 +558,18 @@ textarea {
   z-index: 40;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: var(--bg);
   max-width: 960px;
   margin: 0 auto;
+  height: 100dvh;
 }
 
 .detail-top {
+  flex: 0 0 auto;
+  position: sticky;
+  top: 0;
+  z-index: 3;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -575,6 +581,27 @@ textarea {
 .detail-heading {
   flex: 1;
   min-width: 0;
+}
+
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  background: var(--bg-2);
+  border-color: var(--line);
 }
 
 .detail-title {
@@ -589,44 +616,233 @@ textarea {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: 4px;
+  margin-top: 2px;
+}
+
+.detail-sub {
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .feed {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 14px 12px;
+  overscroll-behavior: contain;
+  padding: 18px 16px 26px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 22px;
   -webkit-overflow-scrolling: touch;
 }
 
 .msg {
-  max-width: 92%;
-  border-radius: var(--radius);
-  padding: 9px 12px;
-  font-size: 14px;
-  white-space: pre-wrap;
+  max-width: 100%;
+  font-size: 14.5px;
+  line-height: 1.68;
   word-break: break-word;
 }
 
 .msg.user {
   align-self: flex-end;
-  background: rgba(79, 140, 255, 0.16);
-  border: 1px solid rgba(79, 140, 255, 0.3);
+  max-width: 84%;
+}
+
+.msg-bubble {
+  background: #262c36;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 14px 14px 4px 14px;
+  padding: 9px 13px;
+  white-space: pre-wrap;
 }
 
 .msg.assistant {
-  align-self: flex-start;
-  background: var(--card);
-  border: 1px solid var(--line);
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
 
-.msg-role {
-  font-size: 11px;
+.msg-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.msg-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, #4f8cff, #8b5cf6);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.msg-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #9aa7b8;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.msg-meta {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11.5px;
   color: var(--muted);
-  margin-bottom: 3px;
+}
+
+.msg-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.suggest-chip {
+  max-width: 100%;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+
+.suggest-chip:hover {
+  border-color: var(--accent);
+}
+
+.msg-body {
+  color: var(--text);
+}
+
+.msg-body > :first-child {
+  margin-top: 0;
+}
+
+.msg-body > :last-child {
+  margin-bottom: 0;
+}
+
+.msg-body p {
+  margin: 0 0 10px;
+}
+
+.msg-body h3,
+.msg-body h4,
+.msg-body h5,
+.msg-body h6 {
+  margin: 16px 0 8px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.msg-body ul,
+.msg-body ol {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+}
+
+.msg-body li {
+  margin: 4px 0;
+}
+
+.msg-body li > ul,
+.msg-body li > ol {
+  margin: 4px 0;
+}
+
+.msg-body blockquote {
+  margin: 10px 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
+.msg-body hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 16px 0;
+}
+
+.msg-body .md-table {
+  margin: 10px 0;
+  overflow-x: auto;
+}
+
+.msg-body table {
+  border-collapse: collapse;
+  font-size: 13px;
+  min-width: 100%;
+}
+
+.msg-body th,
+.msg-body td {
+  border: 1px solid var(--line);
+  padding: 6px 9px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.msg-body th {
+  background: rgba(255, 255, 255, 0.05);
+  font-weight: 600;
+}
+
+.msg-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.msg-body pre {
+  margin: 10px 0;
+  padding: 10px 13px;
+  background: #10151c;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+}
+
+.msg-body pre[data-lang]::before {
+  content: attr(data-lang);
+  display: block;
+  margin-bottom: 6px;
+  color: #778699;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.msg-body pre code {
+  display: block;
+  padding: 0;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre;
+}
+
+.msg-body a {
+  color: #6ea8ff;
+  word-break: break-all;
+}
+
+.msg-body strong {
+  color: #f2f7ff;
 }
 
 .thought {
@@ -651,10 +867,10 @@ textarea {
 }
 
 .tool {
-  background: var(--card);
+  background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  padding: 10px 12px;
+  padding: 8px 11px;
 }
 
 .tool.status-running {
@@ -764,25 +980,171 @@ textarea {
 }
 
 .composer {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 3;
   border-top: 1px solid var(--line);
   background: var(--bg-2);
   padding: 10px 12px calc(10px + var(--safe-bottom));
 }
 
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+}
+
+.attach-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 46vw;
+}
+
+.attach-remove {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tool-btn {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tool-btn:hover:not(:disabled) {
+  background: var(--bg-2);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.tool-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.tool-select {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 34%;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+
+.tool-select:hover {
+  border-color: var(--line);
+  background: var(--bg-2);
+}
+
+.tool-select select {
+  width: auto;
+  max-width: 100%;
+  padding: 4px 22px 4px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  background-color: transparent;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  border: none;
+  border-radius: 8px;
+  appearance: none;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.tool-select select:disabled {
+  opacity: 0.75;
+  cursor: default;
+}
+
+.composer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 10px 12px;
+  transition: border-color 0.15s ease;
+}
+
+.composer-box:focus-within {
+  border-color: rgba(79, 140, 255, 0.6);
+}
+
 .composer textarea {
   min-height: 44px;
   max-height: 140px;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.composer textarea:focus {
+  border-color: transparent;
 }
 
 .composer-actions {
   display: flex;
   gap: 8px;
   justify-content: flex-end;
-  margin-top: 8px;
+  flex: none;
 }
 
 .composer-actions .btn {
   flex: none;
+}
+
+.composer-actions .btn.primary {
+  border-radius: 999px;
+  padding: 7px 18px;
 }
 
 /* ---------- Diff 抽屉 ---------- */

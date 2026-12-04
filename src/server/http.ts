@@ -1,13 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AdapterRegistry } from '../adapters/registry.js';
-import type { Config } from '../config.js';
+import { stateDir, type Config } from '../config.js';
 import { getDiff, type DiffScope } from '../diff.js';
 import type { DiscoveryService, LanPeer } from '../discovery/mdns.js';
 import { logger } from '../logger.js';
-import { assertWithinRoots, listProjects } from '../projects.js';
+import { assertWithinRoots, listRecentProjects } from '../projects.js';
 import { listResumableSessions } from '../sessions/resumable.js';
 import type { TaskManager } from '../tasks/manager.js';
 import type {
@@ -22,6 +23,7 @@ import { machineInfo } from './machine.js';
 import type { WebSocketHub } from './ws.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const WEB_DIR = fileURLToPath(new URL('../../web/', import.meta.url));
 
 const SOURCES: readonly TaskSource[] = ['cli', 'desktop'];
@@ -102,6 +104,31 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   } catch {
     throw new HttpError(400, '请求体不是合法 JSON');
   }
+}
+
+async function readRawBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > limit) {
+      throw new HttpError(413, '文件超过 25MB 限制');
+    }
+    chunks.push(buffer);
+  }
+
+  return Buffer.concat(chunks);
+}
+
+function sanitizeUploadName(input: string | null): string {
+  const base = path.basename((input ?? '').trim());
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .trim();
+  return cleaned || `upload-${Date.now()}`;
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -328,7 +355,21 @@ async function handleRequest(
   }
 
   if (method === 'GET' && pathname === '/api/projects') {
-    sendJson(res, 200, await listProjects(options.config.roots));
+    sendJson(res, 200, await listRecentProjects(options.config.roots));
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/uploads') {
+    const name = sanitizeUploadName(url.searchParams.get('name'));
+    const body = await readRawBody(req, MAX_UPLOAD_BYTES);
+    if (body.length === 0) {
+      throw new HttpError(400, '上传内容为空');
+    }
+    const dir = path.join(stateDir(), 'uploads');
+    await fsp.mkdir(dir, { recursive: true });
+    const target = path.join(dir, `${Date.now()}-${randomUUID().slice(0, 8)}-${name}`);
+    await fsp.writeFile(target, body);
+    sendJson(res, 201, { path: target, name, size: body.length });
     return;
   }
 
