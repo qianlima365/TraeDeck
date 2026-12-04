@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -159,7 +161,9 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .windowInsetsPadding(
-                            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
+                            WindowInsets.safeDrawing
+                                .union(WindowInsets.ime)
+                                .only(WindowInsetsSides.Bottom),
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
@@ -232,23 +236,30 @@ fun ChatScreen(
                         ) {
                             Icon(Icons.Default.Add, contentDescription = "添加附件")
                         }
-                        SelectionMenu(
-                            label = "项目",
-                            valueLabel = projectLabel(state.projectPath, projects),
-                            enabled = state.isDraft,
-                            options = projects.map { it.path to it.name },
-                            onSelect = { onSelectionChange(it, state.backend) },
-                        )
-                        SelectionMenu(
-                            label = "后端",
-                            valueLabel = state.backend.ifBlank { "未选择" },
-                            enabled = state.isDraft,
-                            options = backendOptions(adapters)
-                                .filter { it.enabled }
-                                .map { it.id to it.label },
-                            onSelect = { onSelectionChange(state.projectPath, it) },
-                        )
-                        Spacer(Modifier.weight(1f))
+                        // 选择器区域可横向滚动，避免长标签把右侧发送按钮挤出屏幕。
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SelectionMenu(
+                                label = "项目",
+                                valueLabel = projectLabel(state.projectPath, projects),
+                                enabled = state.isDraft,
+                                options = projects.map { it.path to it.name },
+                                onSelect = { onSelectionChange(it, state.backend) },
+                            )
+                            SelectionMenu(
+                                label = "后端",
+                                valueLabel = state.backend.ifBlank { "未选择" },
+                                enabled = state.isDraft,
+                                options = backendOptions(adapters)
+                                    .filter { it.enabled }
+                                    .map { it.id to it.label },
+                                onSelect = { onSelectionChange(state.projectPath, it) },
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 if (input.isNotBlank()) {
